@@ -2,6 +2,22 @@
 
 What changed in each version of this extension, newest first.
 
+## 0.5.0
+
+- Add previous-container log reads and include restarted and crash-looping containers in log collection.
+- Support multiple log search terms, exclusions and quoted phrases alongside JSON field searches; let Escape clear search or close entry details.
+- Parse log timestamps with timezone offsets and sort entries by their actual time.
+- Add DaemonSet and Job scoping to Images and Logs.
+- Show image pull-error counts and add pull-error and mutable-tag filters, including implicit tags and `:latest`.
+- Show container status details and restart counts, and explain multiple runtime image IDs using node architecture metadata when available.
+- Add pull policy, node-reported image size and image pull secret names to Pod image details; link image and Pod views to Logs and Image Explorer, preserve image-to-log scope, and make node names navigable.
+- Match log headers, menus and entry details to the Lens theme, clarify partial-results messages, and improve banner text.
+
+## 0.4.3
+
+- Use patched glob and minimatch transitive dependencies for local dependency resolution; retain Lens compatibility and verify coverage filtering and Jest discovery.
+- The upstream deepmerge advisory remains unresolved because no patched version is published. Lens supplies its own runtime libraries; this change does not patch Lens itself.
+
 ## 0.4.2
 
 - Show completed-source logs during collection, display container progress and retain received logs when stopping.
