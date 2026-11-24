@@ -54,7 +54,7 @@ export const logsExplorerStyles = asStylesheet({ id: "lens-image-explorer/logs",
 .lle-columns,.lle-coverage { position:relative; }
 .lle summary { cursor:pointer; }
 .lle-coverage>summary { border:1px solid var(--ll-border); border-radius:20px; padding:4px 10px; }
-.lle-popover { position:absolute; top:calc(100% + 6px); left:0; width:360px; max-width:70vw; max-height:350px; overflow:auto; background:Canvas; color:CanvasText; border:1px solid var(--ll-border); border-radius:6px; padding:12px; box-shadow:0 8px 25px #0004; z-index:10; }
+.lle-popover { position:absolute; top:calc(100% + 6px); left:0; width:360px; max-width:70vw; max-height:350px; overflow:auto; border:1px solid var(--ll-border); border-radius:6px; padding:12px; box-shadow:0 8px 25px #0004; z-index:10; }
 .lle-columns .lle-popover { right:0; left:auto; width:180px; }
 .lle-popover label { display:block; padding:5px; }
 .lle-popover ul { padding:0; list-style:none; }
@@ -63,7 +63,7 @@ export const logsExplorerStyles = asStylesheet({ id: "lens-image-explorer/logs",
 .lle-popover p { font-size:11px; }
 .lle-logscroll { flex:1; min-height:0; overflow:auto; }
 .lle-row { display:grid!important; grid-template-columns:var(--log-columns); gap:12px; min-width:1000px; width:100%; align-items:center; padding:7px 14px!important; }
-.lle-tablehead { position:sticky; top:0; z-index:1; background:Canvas; color:CanvasText; font-size:11px; border-bottom:1px solid var(--ll-border); }
+.lle-tablehead { position:sticky; top:0; z-index:1; font-size:11px; font-weight:500; border-bottom:1px solid var(--ll-border); }
 .lle .lle-logrow { text-align:left; border:0; border-bottom:1px solid var(--ll-border); border-radius:0; background:transparent; }
 .lle-row>span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; }
 .lle-row small { display:block; color:var(--ll-muted); font-size:10px; }
@@ -86,5 +86,5 @@ export const logsExplorerStyles = asStylesheet({ id: "lens-image-explorer/logs",
 .lle-drawer dd { margin:0; overflow-wrap:anywhere; }
 .lle-drawer dd button { max-width:100%; text-align:left; overflow-wrap:anywhere; color:var(--ll-accent); background:transparent; border:0; padding:3px 0; }
 .lle .lle-context { display:block; width:100%; border:0; border-bottom:1px solid var(--ll-border); text-align:left; font:10px/1.5 ui-monospace,monospace; overflow-wrap:anywhere; padding:7px 0; }
-@media(max-width:1000px) { .lle-facets { flex-basis:170px; width:170px; }.lle-drawer { position:absolute; right:0; top:0; bottom:0; max-width:85%; background:Canvas; color:CanvasText; z-index:5; }.lle { position:relative; } }
+@media(max-width:1000px) { .lle-facets { flex-basis:170px; width:170px; }.lle-drawer { position:absolute; right:0; top:0; bottom:0; max-width:85%; z-index:5; }.lle { position:relative; } }
 ` });

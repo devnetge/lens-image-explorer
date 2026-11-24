@@ -745,6 +745,22 @@ test("registry badges keep visibility honest and details available from the keyb
     } finally { release(); }
   });
 
+  await t.test("Logs view partial banner omits zero failure counts when only limits apply", async () => {
+    const source = (value: unknown[]) => ({ isLive: () => true, subscribe: () => ({ value: Promise.resolve(computed(() => value)), claim() {}, dispose() {}, refresh() {} }) });
+    const pods = source([{ metadata: { uid: "p", name: "api-0", namespace: "demo" }, spec: { containers: [{ name: "api", image: "example/api:1" }] }, status: { containerStatuses: [{ name: "api", state: { running: {} } }] } }]);
+    const state = ui.createLogsState(async () => Array.from({ length: 400 }, (_, i) => `2026-10-30T08:00:00Z INFO line-${i}\n`).join(""), () => pods, () => source([]));
+    const release = autorun(() => state.view.get());
+    try {
+      await Promise.resolve(); await Promise.resolve();
+      await state.refresh();
+      ui.setTestInjections(new Map([[ui.logsStateInjectable, state], [ui.clusterHeadingInjectable, computed(() => "Example cluster")]]));
+      const markup = renderToStaticMarkup(createElement(ui.LogsView, { clusterId: "cluster-a" }));
+      assert.match(markup, /Partial results/);
+      assert.doesNotMatch(markup, /0 source reads? failed/);
+      assert.match(markup, /Some containers reached the line\/byte limit/);
+    } finally { release(); }
+  });
+
   await t.test("Image Explorer workload type selector includes DaemonSet and Job", () => {
     const state = ui.createImagesState(() => ({ isLive: () => false, subscribe: () => ({ value: new Promise(() => {}), claim() {}, dispose() {}, refresh() {} }) }));
     ui.setTestInjections(new Map([
