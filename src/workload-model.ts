@@ -37,7 +37,7 @@ export interface NamespaceLike {
   };
 }
 
-export type WorkloadKind = "Deployment" | "StatefulSet";
+export type WorkloadKind = "Deployment" | "StatefulSet" | "DaemonSet" | "Job";
 
 export interface WorkloadOption {
   readonly id: string;
@@ -46,10 +46,14 @@ export interface WorkloadOption {
   readonly namespace: string;
 }
 
+function hasApiGroup(apiVersion: string | undefined, group: "apps" | "batch"): boolean {
+  return apiVersion === undefined || (group === "apps" ? /^apps\/[^/]+$/ : /^batch\/[^/]+$/).test(apiVersion);
+}
+
 function controllerOwner(owners: readonly OwnerReferenceLike[] | undefined): OwnerReferenceLike | undefined {
   const owner = owners?.find((candidate) => candidate.controller === true);
 
-  return owner?.name && (owner.apiVersion === undefined || /^apps\/[^/]+$/.test(owner.apiVersion)) ? owner : undefined;
+  return owner?.name ? owner : undefined;
 }
 
 function option(kind: WorkloadKind, namespace: string, name: string, uid?: string): WorkloadOption {
@@ -81,13 +85,17 @@ function resolveWithIndex(
     return undefined;
   }
 
-  if (owner.kind === "StatefulSet") {
-    return option("StatefulSet", namespace, owner.name, owner.uid);
+  if ((owner.kind === "StatefulSet" || owner.kind === "DaemonSet") && hasApiGroup(owner.apiVersion, "apps")) {
+    return option(owner.kind, namespace, owner.name, owner.uid);
+  }
+
+  if (owner.kind === "Job" && hasApiGroup(owner.apiVersion, "batch")) {
+    return option("Job", namespace, owner.name, owner.uid);
   }
 
   // ReplicaSet UIDs distinguish a controller from a deleted/recreated namesake.
   // Missing UIDs deliberately cannot establish Deployment membership.
-  if (owner.kind !== "ReplicaSet" || !owner.uid) {
+  if (owner.kind !== "ReplicaSet" || !hasApiGroup(owner.apiVersion, "apps") || !owner.uid) {
     return undefined;
   }
 
@@ -99,7 +107,7 @@ function resolveWithIndex(
 
   const deployment = controllerOwner(replicaSet.metadata.ownerReferences);
 
-  return deployment?.kind === "Deployment"
+  return deployment?.kind === "Deployment" && hasApiGroup(deployment.apiVersion, "apps")
     ? option("Deployment", namespace, deployment.name, deployment.uid)
     : undefined;
 }

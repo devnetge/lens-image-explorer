@@ -10,9 +10,13 @@ interface ContainerStatusLike {
   readonly image?: string;
   readonly imageID?: string;
   readonly ready?: boolean;
+  readonly restartCount?: number;
   readonly state?: {
     readonly running?: unknown;
     readonly waiting?: unknown;
+    readonly terminated?: unknown;
+  };
+  readonly lastState?: {
     readonly terminated?: unknown;
   };
 }
@@ -51,6 +55,8 @@ export interface ContainerImage {
   readonly nodeName: string;
   readonly state: "running" | "waiting" | "terminated" | "unknown";
   readonly ready: boolean;
+  readonly restartCount: number;
+  readonly hasPrevious: boolean;
 }
 
 export interface ImageVariant {
@@ -169,6 +175,9 @@ export function collectContainerImages(
           continue;
         }
 
+        const restartCount = typeof status?.restartCount === "number" && status.restartCount > 0 ? Math.floor(status.restartCount) : 0;
+        const hasPrevious = restartCount > 0 || status?.lastState?.terminated != null;
+
         images.push({
           id: `${podUID}:${kind}:${container.name}`,
           podUID,
@@ -182,6 +191,8 @@ export function collectContainerImages(
           nodeName,
           state,
           ready: status?.ready === true,
+          restartCount,
+          hasPrevious,
         });
       }
     }

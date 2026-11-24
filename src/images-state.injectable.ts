@@ -350,7 +350,7 @@ export function createImagesState(
     }),
     selectWorkloadType: action((event: ChangeEvent<HTMLSelectElement>) => {
       const next = event.currentTarget.value;
-      if (next === "" || next === "Deployment" || next === "StatefulSet") {
+      if (next === "" || next === "Deployment" || next === "StatefulSet" || next === "DaemonSet" || next === "Job") {
         changeWorkloadType(next);
       }
     }),

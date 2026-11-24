@@ -136,3 +136,39 @@ test("workload filtering scopes Pods before image grouping and preserves unowned
   assert.equal(group.containerCount, 2);
   assert.equal(group.variants[0].containers.some(({ podName }) => podName === "database-0" || podName === "manual"), false);
 });
+
+test("DaemonSets and Jobs resolve directly with strict per-kind API group validation", () => {
+  const daemonPod = pod("node-agent-a", owner("DaemonSet", "node-agent", "ds-uid"));
+  const jobPod = pod("migrate-xyz", { kind: "Job", name: "migrate", uid: "job-uid", controller: true, apiVersion: "batch/v1" });
+  const unversionedJob = pod("migrate-unversioned", { kind: "Job", name: "migrate-b", uid: "job-b-uid", controller: true });
+
+  assert.deepEqual(resolvePodWorkload(daemonPod, []), {
+    id: "production/DaemonSet/ds-uid", kind: "DaemonSet", name: "node-agent", namespace: "production",
+  });
+  assert.deepEqual(resolvePodWorkload(jobPod, []), {
+    id: "production/Job/job-uid", kind: "Job", name: "migrate", namespace: "production",
+  });
+  assert.deepEqual(resolvePodWorkload(unversionedJob, []), {
+    id: "production/Job/job-b-uid", kind: "Job", name: "migrate-b", namespace: "production",
+  });
+
+  // Wrong API groups are rejected for both apps/* and batch/* kinds.
+  for (const invalid of [
+    pod("bad-ds", { kind: "DaemonSet", name: "node-agent", uid: "ds-uid", controller: true, apiVersion: "batch/v1" }),
+    pod("bad-job", { kind: "Job", name: "migrate", uid: "job-uid", controller: true, apiVersion: "apps/v1" }),
+    pod("custom-job", { kind: "Job", name: "migrate", uid: "job-uid", controller: true, apiVersion: "other.example/v1" }),
+    pod("empty-job", { kind: "Job", name: "migrate", uid: "job-uid", controller: true, apiVersion: "" }),
+  ]) {
+    assert.equal(resolvePodWorkload(invalid, []), undefined);
+  }
+
+  const allPods = [oldPod, daemonPod, jobPod, pod("manual")];
+  const workloads = listWorkloads(allPods, [oldRS], [], []);
+  assert.deepEqual(workloads.map(({ kind, name }) => `${kind}/${name}`), [
+    "DaemonSet/node-agent", "Deployment/api", "Job/migrate",
+  ]);
+  assert.deepEqual(filterPodsByWorkload(allPods, [oldRS], "DaemonSet", ""), [daemonPod]);
+  assert.deepEqual(filterPodsByWorkload(allPods, [oldRS], "Job", ""), [jobPod]);
+  assert.deepEqual(filterPodsByWorkload(allPods, [oldRS], "Job", "production/Job/job-uid"), [jobPod]);
+  assert.deepEqual(filterPodsByWorkload(allPods, [oldRS], "DaemonSet", "production/Job/job-uid"), []);
+});

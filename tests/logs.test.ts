@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { autorun, computed } from "mobx";
 import { collectLogs, logArgs, mergeLogSnapshots, type LogSnapshot } from "../src/log-collector";
-import { LOG_LIMITS, parseLogs, severityOf, matchesLog, emptyLogFilter, type LogSource } from "../src/log-model";
+import { LOG_LIMITS, parseLogs, severityOf, matchesLog, emptyLogFilter, sortLogs, type LogSource } from "../src/log-model";
 import { createLogsState } from "../src/logs-state.injectable";
 import { queryLoadedLogs } from "../src/logs-query.injectable";
 const source = (n = 0): LogSource => ({ id: `uid-${String(n).padStart(3, "0")}:container:app`, podUID: `uid-${n}`, namespace: "test", podName: `app-${n}`, containerName: "app", requestedImage: "example/app:1", nodeName: "node-1" });
@@ -248,4 +248,145 @@ test("cumulative progress counts discarded lines once and preserves visible row 
   assert.equal(visible.dropped, 1801);
   assert.equal(visible.entries.at(-1), lastRow);
   assert.equal(new Set(visible.entries.map(e => e.id)).size, visible.entries.length);
+});
+
+test("log search supports plain-text colons, multi-term AND, -exclude, quoted phrases, and RFC3339 offsets", () => {
+  const entries = parseLogs(
+    "2026-10-30T10:00:05+02:00 Error: connection refused to http://api.local at 12:30\n" +
+    "2026-10-30T08:00:02Z GET /healthz 504 timeout\n" +
+    '2026-10-30T08:00:03Z {"level":"error","status":504,"msg":"connection refused","path":"/orders"}\n' +
+    '2026-10-30T08:00:04Z {"level":"info","status":200,"msg":"ok","path":"/healthz"}\n',
+    { ...source(), requestedImage: "nginx:1.27" },
+  );
+  // +02:00 timestamp parses to 08:00:05Z and sorts chronologically after earlier Z entries.
+  assert.equal(entries[0].timestamp, "2026-10-30T10:00:05+02:00");
+  assert.equal(entries[0].time, Date.parse("2026-10-30T08:00:05Z"));
+  const sorted = sortLogs([...entries]);
+  assert.equal(sorted.at(-1)?.timestamp, "2026-10-30T10:00:05+02:00");
+
+  // Plain-text strings containing colons are no longer silently dropped as invalid JSON.
+  assert.equal(matchesLog(entries[0], { ...emptyLogFilter(), text: "Error: connection" }), true);
+  assert.equal(matchesLog(entries[0], { ...emptyLogFilter(), text: "http://api.local" }), true);
+  assert.equal(matchesLog(entries[0], { ...emptyLogFilter(), text: "12:30" }), true);
+  assert.equal(matchesLog(entries[2], { ...emptyLogFilter(), text: "nginx:1.27" }), true);
+
+  // Multi-term AND, -exclude, negated JSON fields, quoted phrases, and bare hyphen literal match.
+  const filter = (text: string) => entries.filter(e => matchesLog(e, { ...emptyLogFilter(), text })).length;
+  assert.equal(filter("504 -healthz"), 1);
+  assert.equal(filter("status:504 -orders"), 0);
+  assert.equal(filter("-status:200 -healthz"), 2);
+  assert.equal(filter('msg:"connection refused"'), 1);
+  assert.equal(filter('"connection refused"'), 2);
+  assert.equal(filter("-"), 4, "bare hyphen matches literally (e.g. pod app-0) instead of negating everything");
+  assert.equal(queryLoadedLogs({ entries, sources: [], omittedSources: 0, dropped: 0, collectedAt: 1 }, { clusterId: "c", query: "504 -healthz" }).totalMatched, 1);
+});
+
+test("UTF-8 source byte truncation does not split multi-byte characters into replacement glyphs", async () => {
+  const payload = "2026-10-30T08:00:00Z " + "界".repeat(50_000) + "\n";
+  const result = await collectLogs(async () => payload, [source()], new AbortController().signal);
+  assert.equal(result.sources[0].limited, true);
+  assert.equal(result.entries[0].message.includes("\uFFFD"), false);
+});
+
+test("CrashLoopBackOff containers are eligible and Previous logs toggle scopes to restarted containers with --previous", async () => {
+  const pods = [{
+    metadata: { uid: "p1", name: "app-0", namespace: "demo", ownerReferences: [{ kind: "DaemonSet", name: "agent", uid: "ds-1", controller: true, apiVersion: "apps/v1" }] },
+    spec: {
+      containers: [
+        { name: "fresh-waiting", image: "example/app:1" },
+        { name: "crashloop", image: "example/app:1" },
+        { name: "healthy", image: "example/app:1" },
+      ],
+    },
+    status: {
+      containerStatuses: [
+        { name: "fresh-waiting", state: { waiting: {} }, restartCount: 0 },
+        { name: "crashloop", state: { waiting: {} }, restartCount: 4 },
+        { name: "healthy", state: { running: {} }, restartCount: 0 },
+      ],
+    },
+  }];
+  const resource = <T>(value: T) => ({ isLive: () => true, subscribe: () => ({ value: Promise.resolve(computed(() => value)), claim() {}, dispose() {}, refresh() {} }) });
+  const receivedArgs: string[][] = [];
+  const state = createLogsState(async args => { receivedArgs.push(args); return line(0, "ERROR crash"); }, () => resource(pods), () => resource([]));
+  const release = autorun(() => state.view.get());
+  try {
+    await tick();
+    // Normal mode includes healthy + CrashLoopBackOff, skips fresh never-started waiting container.
+    assert.deepEqual(state.view.get().inventory.sources.map(s => s.containerName).sort(), ["crashloop", "healthy"]);
+    assert.deepEqual(state.view.get().inventory.workloads.map(w => `${w.kind}/${w.name}`), ["DaemonSet/agent"]);
+    assert.equal(logArgs(source(), 900, true).includes("--previous"), true);
+    assert.equal(logArgs(source(), 900, false).includes("--previous"), false);
+
+    await state.refresh();
+    assert.equal(state.snapshot.get()?.entries.length, 2);
+    assert.ok(receivedArgs.every(args => !args.includes("--previous")));
+
+    // Previous mode clears snapshot, restricts sources to restarted containers, and passes --previous.
+    receivedArgs.length = 0;
+    state.setPrevious(true);
+    assert.equal(state.snapshot.get(), undefined);
+    assert.equal(state.view.get().previous, true);
+    assert.deepEqual(state.view.get().inventory.sources.map(s => s.containerName), ["crashloop"]);
+    await state.refresh();
+    assert.equal(receivedArgs.length, 1);
+    assert.equal(receivedArgs[0].includes("--previous"), true);
+    assert.equal(state.snapshot.get()?.entries.length, 1);
+  } finally { release(); }
+});
+
+test("initial progressive load does not anchor out earlier timestamps from a slower container", async () => {
+  const twoPods = {
+    isLive: () => true,
+    subscribe: () => ({
+      value: Promise.resolve(computed(() => [
+        { metadata: { uid: "a", name: "app-a", namespace: "test" }, spec: { containers: [{ name: "app", image: "example/app:1" }] } },
+        { metadata: { uid: "b", name: "app-b", namespace: "test" }, spec: { containers: [{ name: "app", image: "example/app:1" }] } },
+      ])),
+      claim() {}, dispose() {}, refresh() {},
+    }),
+  };
+  let finishEarlier!: (value: string) => void;
+  const state = createLogsState(async args => {
+    if (args[1] === "app-b") return Array.from({ length: 50 }, (_, i) => `2026-10-30T08:05:${String(i).padStart(2, "0")}Z INFO later-${i}\n`).join("");
+    return new Promise<string>(resolve => { finishEarlier = resolve; });
+  }, () => twoPods, () => metadata().replicas);
+  const release = autorun(() => state.view.get());
+  try {
+    await tick();
+    const pending = state.refresh();
+    await tick();
+    assert.equal(state.view.get().rows.length, 50);
+    assert.match(state.view.get().rows[0].message, /^INFO later-0$/);
+
+    // Slower container completes with 50 earlier timestamps: all 100 entries must be visible from index 0.
+    finishEarlier(Array.from({ length: 50 }, (_, i) => `2026-10-30T08:00:${String(i).padStart(2, "0")}Z INFO earlier-${i}\n`).join(""));
+    await pending;
+    assert.equal(state.view.get().rows.length, 100);
+    assert.equal(state.view.get().page, 0);
+    assert.equal(state.view.get().hasEarlier, false);
+    assert.match(state.view.get().rows[0].message, /^INFO earlier-0$/);
+  } finally { release(); }
+});
+
+test("setTimeRange updates atomically and timeline footer tracks filtered entries", async () => {
+  const meta = metadata();
+  const state = createLogsState(
+    async () => "2026-10-30T08:00:00Z INFO first\n2026-10-30T08:05:00Z ERROR middle\n2026-10-30T08:10:00Z INFO last\n",
+    () => meta.pods, () => meta.replicas,
+  );
+  let reactions = 0;
+  const release = autorun(() => { state.view.get(); reactions++; });
+  try {
+    await tick();
+    await state.refresh();
+    assert.equal(state.view.get().timelineStart, "2026-10-30T08:00:00Z");
+    assert.equal(state.view.get().timelineEnd, "2026-10-30T08:10:00Z");
+    const before = reactions;
+    state.setTimeRange(Date.parse("2026-10-30T08:04:00Z"), Date.parse("2026-10-30T08:06:00Z"));
+    assert.equal(reactions - before, 1, "setting from and to runs as one atomic action");
+    assert.equal(state.view.get().matched, 1);
+    assert.equal(state.view.get().timelineStart, "2026-10-30T08:05:00Z");
+    assert.equal(state.view.get().timelineEnd, "2026-10-30T08:05:00Z");
+  } finally { release(); }
 });

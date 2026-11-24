@@ -13,7 +13,7 @@ Inspect container images and investigate consolidated pod logs in Lens, with run
 - Search by image, tag, hash, namespace, pod, container, or node; narrow by tag or configured digest pin and filter pinned versus unpinned references.
 - Sort by image, tag, size, or container count.
 - Filters for running containers and references with multiple image IDs.
-- Namespace, workload type, and workload dropdowns, including Deployments and StatefulSets.
+- Namespace, workload type, and workload dropdowns, including Deployments, StatefulSets, DaemonSets, and Jobs.
 - Visible namespace sharing, expandable namespace names, and a **Multiple namespaces only** filter.
 - A **Container images** section in each Pod's details, including init and ephemeral containers.
 - Compact registry logos, native Lens detail rows, wrapped image references and selectable runtime IDs, with small copy buttons in Pod details.
@@ -30,9 +30,9 @@ Use **Search** for partial image names, tags, hashes, namespaces, Pods, containe
 
 The compact header summarizes the current scope. Active filters appear beside the result count; use a chip's × button to remove that filter. **Reset all filters** restores the initial running-container view. When no references match, suggested filter removals show how many results they would restore within the data already available.
 
-The view starts with running containers across all namespaces. Open **Scope**, pick a **Namespace**, select **Deployment** or **StatefulSet** under **Workload type**, and optionally choose a specific **Workload**. Image counts, sizes, and pod usage follow those filters. Deployment filtering follows the Pod's ReplicaSet controller, keeping old and new rollout replicas together.
+The view starts with running containers across all namespaces. Open **Scope**, pick a **Namespace**, select **Deployment**, **StatefulSet**, **DaemonSet**, or **Job** under **Workload type**, and optionally choose a specific **Workload**. Image counts, sizes, and pod usage follow those filters. Deployment filtering follows the Pod's ReplicaSet controller, keeping old and new rollout replicas together; DaemonSets and Jobs are discovered directly from observed Pod controllers.
 
-Namespace choices come from the cluster's namespaces and observed Pods. If namespace listing is unavailable, choose **Enter a namespace manually…** in the Namespace menu and select **Apply**. Clear **Running containers** under **Show only** to include waiting, terminated, and unreported container states. Workload dropdowns include workloads with no Pods; selecting one shows an empty image list.
+Namespace choices come from the cluster's namespaces and observed Pods. If namespace listing is unavailable, choose **Enter a namespace manually…** in the Namespace menu and select **Apply**. Clear **Running containers** under **Show only** to include waiting, terminated, and unreported container states. Deployment and StatefulSet dropdowns include workloads with no Pods; selecting one shows an empty image list.
 
 Deployment ownership needs access to ReplicaSets. If some workload resources cannot be read, the view explains the limitation and keeps image browsing available.
 
@@ -66,9 +66,9 @@ What changed in each version is in [CHANGELOG.md](./CHANGELOG.md).
 
 ## Logs Explorer
 
-Open **Workloads → Logs**, or choose **Logs** beside an image in Image Explorer. Select a namespace, observed Deployment/StatefulSet, or image and click **Load / Refresh**. Filter the loaded entries by text, JSON `field:value`, namespace, pod, container, image, severity, or a timeline bucket. Open an entry for its message, source metadata and nearby loaded lines; click metadata values to filter. Use `/` to focus search and Escape to close details.
+Open **Workloads → Logs**, or choose **Logs** beside an image in Image Explorer. Select a namespace, observed Deployment/StatefulSet/DaemonSet/Job, or image and click **Load / Refresh**. Toggle **Previous logs** to read previous terminated container instances (`--previous`) for restarted or crash-looping containers. Filter the loaded entries by space-separated terms, `-exclude` terms, quoted phrases, JSON `field:value`, namespace, pod, container, image, severity, or a timeline bucket. Open an entry for its message, source metadata and nearby loaded lines; click metadata values to filter. Use `/` to focus search and Escape to clear search or close details.
 
-The view reads Kubernetes pod-log snapshots using your existing cluster access. It attempts up to 20 containers with three requests at a time, reads at most 400 lines / 128 KB per container, and keeps at most 3,000 entries / 4 MB of message text. Completed containers appear as they finish; the loading counter shows how many selected sources have finished. Stop keeps already received entries. Results render in pages of 100. Source coverage lists access failures and limits; narrow your scope if containers were excluded. Severity is inferred only from a recognized level field or prefix; otherwise it is **Unknown**. Each physical log line remains separate.
+The view reads Kubernetes pod-log snapshots using your existing cluster access, including crash-looping containers that have restarted. It attempts up to 20 containers with three requests at a time, reads at most 400 lines / 128 KB per container, and keeps at most 3,000 entries / 4 MB of message text. Completed containers appear as they finish; the loading counter shows how many selected sources have finished. Stop keeps already received entries. Results render in pages of 100. Source coverage lists access failures and limits; narrow your scope if containers were excluded. Severity is inferred only from a recognized level field or prefix; otherwise it is **Unknown**. Each physical log line remains separate.
 
 **Auto-refresh** loads a new bounded snapshot 10 seconds after the previous load completes. Reads never overlap, including while cancellation settles. Hour/day queries allow up to 60 seconds per container (shorter ranges: 15 seconds). It is off by default and pauses when you inspect, scroll through or page the results. It merges new entries into the retained buffer while preserving your page and selected entry, and may miss lines during bursts; it is not a continuous stream or a historical log archive. Leaving the view releases resources and clears loaded messages. Retrieval ranges are limited by the logs the node still retains.
 

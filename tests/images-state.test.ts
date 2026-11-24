@@ -1121,3 +1121,33 @@ test("usage-only search labels share search semantics and stay cached across loc
   assert.equal(current.matchFields.size, 0);
   assert.equal(pods.subscriptions.length, 1);
 });
+
+test("Image Explorer scopes and labels DaemonSet and Job workloads from observed Pods", async (t) => {
+  const pods = resourceSource<WorkloadPodLike>();
+  const state = createImagesState(() => pods.source);
+  let current = state.view.get();
+  const dispose = autorun(() => { current = state.view.get(); });
+  t.after(dispose);
+
+  pods.publish([
+    controlledPod("fluent-a", "kube-system", "example/fluent:v1", controller("DaemonSet", "fluent", "ds-uid")),
+    controlledPod("migrate-1", "production", "example/migrate:v1", { kind: "Job", name: "migrate", uid: "job-uid", controller: true, apiVersion: "batch/v1" }),
+    controlledPod("manual", "production", "example/debug:v1"),
+  ]);
+  pods.subscriptions[0].resolve();
+  await Promise.resolve();
+
+  assert.equal(current.workloadLabels.get("kube-system-fluent-a"), "DaemonSet/fluent");
+  assert.equal(current.workloadLabels.get("production-migrate-1"), "Job/migrate");
+  assert.deepEqual(current.workloads.map(({ kind, name }) => `${kind}/${name}`), [
+    "DaemonSet/fluent", "Job/migrate",
+  ]);
+
+  state.selectWorkloadType(selectValue("DaemonSet"));
+  assert.deepEqual(current.groups.map(({ requestedImage }) => requestedImage), ["example/fluent:v1"]);
+  assert.deepEqual(current.workloads.map(({ name }) => name), ["fluent"]);
+
+  state.selectWorkloadType(selectValue("Job"));
+  assert.deepEqual(current.groups.map(({ requestedImage }) => requestedImage), ["example/migrate:v1"]);
+  assert.deepEqual(current.workloads.map(({ name }) => name), ["migrate"]);
+});

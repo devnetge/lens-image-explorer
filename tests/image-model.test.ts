@@ -118,6 +118,32 @@ test("a Pending pod's running container counts, while missing status remains unk
   ]);
 });
 
+test("container restartCount and lastState.terminated establish hasPrevious accurately", () => {
+  const crashPod: PodLike = {
+    metadata: { uid: "crash", name: "crash-0", namespace: "test" },
+    spec: {
+      containers: [
+        { name: "fresh-waiting", image: "example/app:1" },
+        { name: "crashloop", image: "example/app:1" },
+        { name: "terminated-prev", image: "example/app:1" },
+      ],
+    },
+    status: {
+      containerStatuses: [
+        { name: "fresh-waiting", state: { waiting: {} }, restartCount: 0 },
+        { name: "crashloop", state: { waiting: {} }, restartCount: 3 },
+        { name: "terminated-prev", state: { waiting: {} }, restartCount: 0, lastState: { terminated: { exitCode: 137 } } },
+      ],
+    },
+  };
+  const all = collectContainerImages([crashPod], false);
+  assert.deepEqual(all.map(({ containerName, restartCount, hasPrevious }) => ({ containerName, restartCount, hasPrevious })), [
+    { containerName: "fresh-waiting", restartCount: 0, hasPrevious: false },
+    { containerName: "crashloop", restartCount: 3, hasPrevious: true },
+    { containerName: "terminated-prev", restartCount: 0, hasPrevious: true },
+  ]);
+});
+
 function replica(uid: string, namespace: string, node: string, imageID?: string): PodLike {
   return {
     metadata: { uid, name: `api-${uid}`, namespace },

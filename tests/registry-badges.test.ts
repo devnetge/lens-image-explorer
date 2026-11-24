@@ -733,7 +733,29 @@ test("registry badges keep visibility honest and details available from the keyb
       markup = renderToStaticMarkup(createElement(ui.LogsView, { clusterId: "cluster-a" }));
       assert.match(markup, /No matching log entries/);
       assert.match(markup, /Clear all/);
+      assert.match(markup, /Previous logs/);
+      state.setPrevious(true);
+      markup = renderToStaticMarkup(createElement(ui.LogsView, { clusterId: "cluster-a" }));
+      assert.match(markup, /Previous logs · On/);
+      assert.match(markup, /No restarted containers with previous logs in this scope\./);
+      state.setPrevious(false);
+      state.setScope("image", "example/unseen:v9");
+      markup = renderToStaticMarkup(createElement(ui.LogsView, { clusterId: "cluster-a" }));
+      assert.match(markup, /<option value="example\/unseen:v9" selected="">example\/unseen:v9<\/option>/);
     } finally { release(); }
+  });
+
+  await t.test("Image Explorer workload type selector includes DaemonSet and Job", () => {
+    const state = ui.createImagesState(() => ({ isLive: () => false, subscribe: () => ({ value: new Promise(() => {}), claim() {}, dispose() {}, refresh() {} }) }));
+    ui.setTestInjections(new Map([
+      [ui.openImageLogsInjectable, () => async () => {}],
+      [ui.imagesStateInjectable, state],
+      [ui.imageActionsInjectable, { feedback: observable.box(""), copyFeedback: observable.box(undefined), copyID: async () => {}, openPod: async () => {} }],
+      [ui.clusterHeadingInjectable, computed(() => "Example cluster")],
+    ]));
+    const markup = renderToStaticMarkup(createElement(ui.ImagesView, { clusterId: "cluster-a" }));
+    assert.match(markup, /<option value="DaemonSet">DaemonSet<\/option>/);
+    assert.match(markup, /<option value="Job">Job<\/option>/);
   });
 
 });

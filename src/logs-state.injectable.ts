@@ -16,6 +16,7 @@ export function createLogsState(run: RunLogs, loadPods: () => Subscribable<reado
   const busy = observable.box(false);
   const progress = observable.box<LogProgress>({ completed: 0, total: 0 }, { deep: false });
   const auto = observable.box(false);
+  const previous = observable.box(false);
   const scope = observable.box({ namespace: "", image: "", workload: "" }, { deep: false });
   const filter = observable.box<LogFilter>(emptyLogFilter(), { deep: false });
   const range = observable.box(900);
@@ -35,7 +36,9 @@ export function createLogsState(run: RunLogs, loadPods: () => Subscribable<reado
     const all = pods.read([]);
     const namespacePods = all.filter(p => !scope.get().namespace || p.metadata?.namespace === scope.get().namespace);
     const scopedPods = filterPodsByWorkload(namespacePods, replicas.read([]), "", scope.get().workload);
-    const containers = collectContainerImages(scopedPods, false).filter(c => c.state !== "waiting");
+    const containers = collectContainerImages(scopedPods, false).filter(c =>
+      previous.get() ? c.hasPrevious : (c.state !== "waiting" || c.hasPrevious),
+    );
     return { namespaces: [...new Set(all.map(p => p.metadata?.namespace).filter((n): n is string => Boolean(n)))].sort(),
       images: [...new Set(containers.map(c => c.requestedImage))].sort(), workloads: listWorkloads(namespacePods, replicas.read([]), [], []),
       sources: containers.filter(c => !scope.get().image || c.requestedImage === scope.get().image) };
@@ -49,21 +52,24 @@ export function createLogsState(run: RunLogs, loadPods: () => Subscribable<reado
     runInAction(() => { busy.set(true); notice.set(""); });
     try {
       const beforeCollection = snapshot.get();
+      const preserveAnchor = Boolean(beforeCollection) && (page.get() > 0 || Boolean(anchor.get()));
+      const initialAnchor = preserveAnchor ? view.get().rows[0]?.id : undefined;
+      let published = false;
       const publish = (value: LogSnapshot, nextProgress?: LogProgress) => {
         if (generation !== current || abort.signal.aborted) return;
+        published = true;
         runInAction(() => {
-          const firstVisible = view.get().rows[0]?.id;
           // Progress snapshots are cumulative: merge each against the original buffer,
           // reusing visible rows without repeatedly counting the same discarded lines.
           snapshot.set(mergeLogSnapshots(beforeCollection, value, snapshot.get()));
-          anchor.set(firstVisible);
+          if (preserveAnchor) anchor.set(initialAnchor);
           if (nextProgress) progress.set(nextProgress);
         });
       };
       const sources = inventory.get().sources;
       runInAction(() => progress.set({ completed: 0, total: Math.min(LOG_LIMITS.sources, sources.length) }));
-      const value = await collectLogs(run, sources, abort.signal, range.get(), publish);
-      publish(value);
+      const value = await collectLogs(run, sources, abort.signal, range.get(), publish, previous.get());
+      if (!published) publish(value);
     } catch {
       if (generation === current && !abort.signal.aborted) runInAction(() => notice.set("Unable to collect logs. Check cluster connectivity and try again."));
     } finally {
@@ -103,10 +109,11 @@ export function createLogsState(run: RunLogs, loadPods: () => Subscribable<reado
     const width = Math.max(1, Math.ceil((last - first + 1) / 40));
     const buckets = Array.from({ length: 40 }, (_, i) => ({ from: first + i * width, to: first + (i + 1) * width - 1, total: 0, error: 0 }));
     for (const e of finite) { const b = buckets[Math.min(39, Math.floor((e.time - first) / width))]; b.total++; if (e.severity === "error") b.error++; }
-    return { inventory: inventory.get(), snapshot: snapshot.get(), busy: busy.get(), progress: progress.get(), auto: auto.get(), scope: scope.get(), filter: filter.get(), range: range.get(),
+    return { inventory: inventory.get(), snapshot: snapshot.get(), busy: busy.get(), progress: progress.get(), auto: auto.get(), previous: previous.get(), scope: scope.get(), filter: filter.get(), range: range.get(),
       selected: selected.get(), facetsOpen: facetsOpen.get(), facets: facetValues.get(), wrap: wrap.get(), showNamespace: showNamespace.get(), showPod: showPod.get(), notice: notice.get(),
       podError: Boolean(pods.error.get()), metadataPending: !pods.data.get() && !pods.error.get(), workloadError: Boolean(replicas.error.get()),
-      matched: entries.length, rows: entries.slice(start, start + LOG_LIMITS.page), pages, page: currentPage, buckets,
+      matched: entries.length, rows: entries.slice(start, start + LOG_LIMITS.page), pages, page: currentPage, hasEarlier: start > 0, hasMore: start + LOG_LIMITS.page < entries.length, buckets,
+      timelineStart: finite[0]?.timestamp ?? "", timelineEnd: finite.at(-1)?.timestamp ?? "",
       context: selected.get() ? (snapshot.get()?.entries.filter(e => e.source.id === selected.get()!.source.id) ?? []).filter(e => e.time >= selected.get()!.time - 30000 && e.time <= selected.get()!.time + 30000).slice(-30) : [] };
   });
   onBecomeObserved(view, () => {
@@ -118,12 +125,20 @@ export function createLogsState(run: RunLogs, loadPods: () => Subscribable<reado
   const setFilter = action((field: keyof LogFilter, value: string | number) => {
     filter.set({ ...filter.get(), [field]: typeof value === "string" ? value.slice(0, 2048) : value }); page.set(0); anchor.set(undefined);
   });
-  return { view, snapshot, matching, stop, refresh, setFilter,
+  const setTimeRange = action((from: number, to: number) => {
+    filter.set({ ...filter.get(), from, to }); page.set(0); anchor.set(undefined);
+  });
+  return { view, snapshot, matching, stop, refresh, setFilter, setTimeRange,
     setScope: action((field: "namespace" | "image" | "workload", value: string) => {
       cancel(); auto.set(false); snapshot.set(undefined); selected.set(undefined); page.set(0); anchor.set(undefined); filter.set(emptyLogFilter());
       scope.set(field === "namespace" ? { namespace: value, image: "", workload: "" } : { ...scope.get(), [field]: value });
     }),
     setRange: action((value: number) => { if (![300, 900, 3600, 86400].includes(value)) return; cancel(); auto.set(false); snapshot.set(undefined); selected.set(undefined); range.set(value); anchor.set(undefined); page.set(0); filter.set(emptyLogFilter()); }),
+    setPrevious: action((value?: boolean) => {
+      const next = value ?? !previous.get();
+      if (next === previous.get()) return;
+      cancel(); auto.set(false); snapshot.set(undefined); selected.set(undefined); previous.set(next); anchor.set(undefined); page.set(0); filter.set(emptyLogFilter());
+    }),
     setAuto: action(() => { auto.set(!auto.get()); if (auto.get()) void refresh(); else cancel(); }),
     pause: action(() => { if (busy.get()) notice.set("Collection stopped. Already loaded logs are kept."); auto.set(false); cancel(); }),
     select: action((entry: LogEntry | undefined) => { selected.set(entry); if (entry) { auto.set(false); cancel(); } }),
