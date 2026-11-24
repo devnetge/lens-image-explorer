@@ -1,4 +1,4 @@
-import { openImageLogsInjectable } from "./logs-navigation.injectable";
+import { openImageLogsInjectable } from "./navigation-actions.injectable";
 import { Code, Div } from "@k8slens/element-components";
 import { ContentCopyIcon } from "@k8slens/icon";
 import { PlainButton } from "@k8slens/input-components";
@@ -50,6 +50,16 @@ const Visibility = ({ details }: { details: RegistryDetails }) => (
   </span>
 );
 
+function multipleIDsNote(reportedCount: number, architectures: readonly string[] | undefined): string {
+  if (architectures && architectures.length > 1) {
+    return `One reference resolves to ${reportedCount} different image IDs across ${architectures.join(", ")} nodes (multi-architecture cluster).`;
+  }
+  if (architectures && architectures.length === 1) {
+    return `One reference resolves to ${reportedCount} different image IDs on ${architectures[0]} nodes. Check for a re-pushed mutable tag, runtime difference, or rollout drift.`;
+  }
+  return `One reference resolves to ${reportedCount} different image IDs in scope. Builds, architectures, or runtimes may differ.`;
+}
+
 const ImageUsage = observer(({ group, clusterId, id }: { group: SizedImageGroup; clusterId: string; id: string }) => {
   const actions = useSyncInject(imageActionsInjectable, clusterId);
   const state = useSyncInject(imagesStateInjectable, clusterId);
@@ -69,7 +79,7 @@ const ImageUsage = observer(({ group, clusterId, id }: { group: SizedImageGroup;
           {variant.containers.length} container{variant.containers.length === 1 ? "" : "s"} · {variant.size.label}</span>
       </li>)}</ul>
       {reported.length > 0 && unreported > 0 && <p className="note muted">{unreported} container{unreported === 1 ? " has" : "s have"} no reported image ID.</p>}
-      {group.multipleIDs && <p className="note warn-text">One reference resolves to {reported.length} different image IDs in scope. Builds, architectures, or runtimes may differ.</p>}
+      {group.multipleIDs && <p className="note warn-text">{multipleIDsNote(reported.length, group.architectures)}</p>}
     </section>
     <section className="detail-sec"><h4 className="detail-h">Usages <span className="count">{group.containerCount}</span></h4>
       <div className="usages-wrap"><table className="usages" aria-label={`Container usages for ${group.requestedImage}`}><thead><tr>
@@ -78,8 +88,8 @@ const ImageUsage = observer(({ group, clusterId, id }: { group: SizedImageGroup;
         <td>{container.namespace}</td><td>{labels.get(container.podUID) || <span className="muted">Unavailable</span>}</td>
         <td className="mono"><button type="button" className="link-btn" onClick={() => actions.openPod(container)}>{container.podName}</button></td>
         <td>{container.containerName}{container.kind === "container" ? "" : ` · ${container.kind}`}</td>
-        <td className="mono">{container.nodeName || "Not scheduled"}</td><td><NodeRuntime clusterId={clusterId} nodeName={container.nodeName} /></td>
-        <td><span className={`state state-${container.state}`}><i aria-hidden="true" />{container.state}{container.state === "running" && !container.ready ? " · not ready" : ""}</span></td>
+        <td className="mono">{container.nodeName ? <button type="button" className="link-btn" onClick={() => void actions.openNode?.(container.nodeName)}>{container.nodeName}</button> : "Not scheduled"}</td><td><NodeRuntime clusterId={clusterId} nodeName={container.nodeName} /></td>
+        <td><span className={`state state-${container.state}${container.pullError ? " warn-text" : ""}`}><i aria-hidden="true" />{container.state}{container.state === "running" && !container.ready ? " · not ready" : container.stateReason ? ` · ${container.stateReason}` : ""}{container.restartCount > 0 ? ` · ${container.restartCount} restart${container.restartCount === 1 ? "" : "s"}` : ""}</span></td>
         <td className="mono" title={container.imageID || undefined}>{container.imageID ? shortImageID(container.imageID) : <span className="muted">—</span>}</td>
       </tr>))}</tbody></table></div>
     </section>
@@ -101,13 +111,13 @@ const ImageRow = observer(({ group, clusterId }: { group: SizedImageGroup; clust
       <button type="button" className="expander" aria-expanded={expanded} aria-controls={detailID} aria-label={`${expanded ? "Collapse" : "Expand"} ${group.requestedImage}`}
         onClick={() => state.toggleExpanded(group.id)}><ImageIcon name="chevron" /></button>
       <span className="reg-mark" role="img" aria-label={registry.providerLabel} title={registry.providerLabel}>{registryMarks[registry.provider] || "?"}</span>
-      <div className="img-text"><div className="img-meta"><span className="img-name">{registry.repository || "Unrecognized image reference"}</span><Visibility details={registry} /><button type="button" className="btn-text" aria-label={`Open logs for ${group.requestedImage}`} onClick={() => void openLogs(group.requestedImage).catch(() => undefined)}>Logs</button></div>
+      <div className="img-text"><div className="img-meta"><span className="img-name">{registry.repository || "Unrecognized image reference"}</span><Visibility details={registry} /><button type="button" className="btn-text" aria-label={`Open logs for ${group.requestedImage}`} onClick={() => void openLogs(group.requestedImage, { namespace: state.namespace.get(), workload: state.workloadID.get() }).catch(() => undefined)}>Logs</button></div>
         <div className="img-host" title={group.requestedImage}>{registry.registry || "Registry unavailable"}</div>
         {!!state.view.get().matchFields.get(group.id)?.length && <div className="img-match">Matched on {state.view.get().matchFields.get(group.id)!.join(", ")}</div>}
       </div>
     </div></td>
     <td className="col-pin"><div className="mono pin" title={group.pinnedDigest || group.tag}>{group.pinnedDigest ? shortImageID(group.pinnedDigest) : group.tag}</div>
-      <div className="sub">{group.pinnedDigest ? `${group.tag === "(implicit)" ? "" : `${group.tag} · `}digest pin` : "tag"}</div></td>
+      <div className={`sub${group.mutableTag ? " warn" : ""}`}>{group.pinnedDigest ? `${group.tag === "(implicit)" ? "" : `${group.tag} · `}digest pin` : group.mutableTag ? "mutable tag" : "tag"}</div></td>
     <td className="col-rid">{!variants.length ? <span className="muted" title="No container status reports an image ID for this reference">Not reported</span> : <>
       <div className="rid-line"><span className="mono" title={variants[0].imageID}>{shortImageID(variants[0].imageID)}</span><Copy value={variants[0].imageID} copy={actions.copyID} clusterId={clusterId} /></div>
       {group.multipleIDs && <button type="button" className="link-btn sub warn" onClick={() => state.toggleExpanded(group.id)} aria-expanded={expanded} aria-controls={detailID}>{variants.length} different IDs</button>}
@@ -115,7 +125,7 @@ const ImageRow = observer(({ group, clusterId }: { group: SizedImageGroup; clust
     </>}</td>
     <td className="col-size num"><span className={group.size.maxBytes === undefined ? "muted" : undefined}
       title={`Node-reported image size; exact matches for ${group.size.matchedContainers} of ${group.size.totalContainers} containers.`}>{group.size.label}</span></td>
-    <td className="col-cnt num">{group.containerCount}{!state.runningOnly.get() && group.runningCount !== group.containerCount && <div className="sub">{group.runningCount} running</div>}</td>
+    <td className="col-cnt num">{group.containerCount}{!state.runningOnly.get() && group.runningCount !== group.containerCount && <div className="sub">{group.runningCount} running</div>}{group.pullErrorCount > 0 && <div className="sub warn">{group.pullErrorCount} pull error{group.pullErrorCount === 1 ? "" : "s"}</div>}</td>
     <td className="col-ns"><span className="ns-list">{(nsOpen ? namespaces : namespaces.slice(0, 2)).join(", ") || "Unavailable"}</span>
       {namespaces.length > 2 && <button type="button" className="link-btn ns-more" aria-expanded={nsOpen}
         aria-label={nsOpen ? "Show fewer namespaces" : `Show all ${namespaces.length} namespaces`} onClick={() => state.toggleNamespaces(group.id)}>{nsOpen ? "fewer" : `+${namespaces.length - 2}`}</button>}</td>
@@ -156,6 +166,8 @@ export const ImagesView = observer(({ clusterId }: { clusterId: string }) => {
       <span className="stat"><b>{view.imageCount}</b>image references</span><span className="stat"><b>{view.containerCount}</b>{state.runningOnly.get() ? "running containers" : "containers"}</span>
       <span className="stat"><b>{view.namespaceCount}</b>namespaces</span><button type="button" className={`stat stat-btn${state.multipleOnly.get() ? " on" : ""}`}
         aria-pressed={state.multipleOnly.get()} title="Toggle references with multiple runtime image IDs" onClick={state.toggleMultipleOnly}><b>{view.multipleCount}</b>with multiple IDs</button>
+      {((view.pullErrorCount ?? 0) > 0 || Boolean(state.pullErrorsOnly?.get())) && <button type="button" className={`stat stat-btn warn-stat${state.pullErrorsOnly?.get() ? " on" : ""}`}
+        aria-pressed={Boolean(state.pullErrorsOnly?.get())} title="Toggle references with container image pull errors" onClick={state.togglePullErrorsOnly}><b>{view.pullErrorCount ?? 0}</b>with pull errors</button>}
     </div></div><div className="lx-head-actions"><span className="refreshed">{view.status === "loading" ? "Refreshing…" : view.status === "ready" ? "Live cluster data" : "Connection unavailable"}</span>
       <button type="button" className={`btn${view.status === "loading" ? " is-loading" : ""}`} onClick={state.refresh}><span className="btn-ico"><ImageIcon name="refresh" /></span>Refresh</button></div></header>
     <div className="toolbar" role="search" aria-label="Image search and filters"><div className="row row-search">
@@ -190,6 +202,8 @@ export const ImagesView = observer(({ clusterId }: { clusterId: string }) => {
           <label className="check"><input type="checkbox" checked={state.runningOnly.get()} onChange={state.setRunningOnly} />Running containers</label>
           <label className="check"><input type="checkbox" checked={state.multipleOnly.get()} onChange={state.setMultipleOnly} />Multiple image IDs</label>
           <label className="check"><input type="checkbox" checked={state.multipleNamespacesOnly.get()} onChange={state.setMultipleNamespacesOnly} />Multiple namespaces</label>
+          <label className="check"><input type="checkbox" checked={Boolean(state.pullErrorsOnly?.get())} onChange={state.setPullErrorsOnly} />Pull errors</label>
+          <label className="check"><input type="checkbox" checked={Boolean(state.mutableTagOnly?.get())} onChange={state.setMutableTagOnly} />Mutable tags</label>
         </div></div>
       </div>
     </div>

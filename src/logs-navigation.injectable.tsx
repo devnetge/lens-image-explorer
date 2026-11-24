@@ -1,13 +1,15 @@
-import { getInjectable2 } from "@k8slens/injectable";
-import { logsStateInjectable } from "./logs-state.injectable";
 import { getTabKind, getTabKindInjectableBunch, openTabInjectionToken, focusTabInjectionToken, tabIsOpenInjectionToken, type TabProps } from "@k8slens/tab-contracts";
 import { mainViewTabHostKind } from "@k8slens/main-view-contracts";
 import { clusterGroupNavigatorItemKind, connectClusterInjectionToken } from "@k8slens/cluster-contracts";
-import { getNavigationTargetKind, getNavigationTargetInjectableBunch, navigateToInjectionToken } from "@k8slens/navigation-contracts";
+import { getNavigationTargetInjectableBunch, navigateToInjectionToken } from "@k8slens/navigation-contracts";
 import { getNavigatorItemKind, getNavigatorItemKindInjectableBunch2, type NavigatorItemProps } from "@k8slens/navigator-contracts";
 import { NavigatorItemLabel, NavigatorLeafIndicator } from "@k8slens/navigator-components";
 import { computed } from "mobx";
 import { LogsView } from "./logs-view";
+import { logsNavigationKind } from "./navigation-targets";
+
+export { logsNavigationKind };
+export { openImageLogsInjectable } from "./navigation-actions.injectable";
 
 export const logsTabKind = getTabKind()("image-explorer-logs");
 const LogsTab = ({ tabId }: TabProps<typeof mainViewTabHostKind>) => <LogsView clusterId={tabId} />;
@@ -18,7 +20,6 @@ export const logsTabBunch = getTabKindInjectableBunch({
   Component: LogsTab, Title: LogsTitle,
 });
 
-export const logsNavigationKind = getNavigationTargetKind<{ clusterId: string }>()("lens-image-explorer-logs");
 export const logsNavigationBunch = getNavigationTargetInjectableBunch({
   kind: logsNavigationKind,
   preconditions: [{ consumptions: [connectClusterInjectionToken], instantiate: (di) => {
@@ -60,18 +61,4 @@ export const logsNavigatorBunch = getNavigatorItemKindInjectableBunch2({
     },
   },
   Component: LogsNavigatorRow,
-});
-
-export const openImageLogsInjectable = getInjectable2({
-  id: "lens-image-explorer-open-image-logs",
-  consumptions: [navigateToInjectionToken.for(logsNavigationKind)],
-  instantiate: di => {
-    const navigate = di.inject(navigateToInjectionToken.for(logsNavigationKind))();
-    const stateFor = di.inject(logsStateInjectable);
-    return (clusterId: string) => async (image: string) => {
-      stateFor(clusterId).setScope("namespace", "");
-      stateFor(clusterId).setScope("image", image);
-      await navigate({ clusterId });
-    };
-  },
 });

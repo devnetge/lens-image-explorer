@@ -85,6 +85,7 @@ export const logsExplorerStyles = asStylesheet({ id: "lens-image-explorer/logs",
 .lle-drawer dt { color:var(--ll-muted); font-size:11px; margin-top:7px; }
 .lle-drawer dd { margin:0; overflow-wrap:anywhere; }
 .lle-drawer dd button { max-width:100%; text-align:left; overflow-wrap:anywhere; color:var(--ll-accent); background:transparent; border:0; padding:3px 0; }
+.lle-drawer-actions { display:flex; flex-wrap:wrap; gap:6px; margin:8px 0 10px; }
 .lle .lle-context { display:block; width:100%; border:0; border-bottom:1px solid var(--ll-border); text-align:left; font:10px/1.5 ui-monospace,monospace; overflow-wrap:anywhere; padding:7px 0; }
 @media(max-width:1000px) { .lle-facets { flex-basis:170px; width:170px; }.lle-drawer { position:absolute; right:0; top:0; bottom:0; max-width:85%; z-index:5; }.lle { position:relative; } }
 ` });

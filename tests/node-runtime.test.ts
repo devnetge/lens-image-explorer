@@ -216,3 +216,40 @@ test("the registered runtime details factory shares its cluster snapshot across 
   first(); second();
   assert.equal(source.subscriptions[0].disposals, 1);
 });
+
+test("containerImageSizeInjectable shares the cluster Node watch and parses node architecture safely", async (t) => {
+  const { parseNodeArchitecture } = await import("../src/node-runtime");
+  const { containerImageSizeInjectable } = await import("../src/node-runtime.injectable");
+  assert.equal(parseNodeArchitecture("amd64"), "amd64");
+  assert.equal(parseNodeArchitecture(" arm64 "), "arm64");
+  assert.equal(parseNodeArchitecture("bad arch/value"), "");
+  assert.equal(parseNodeArchitecture(undefined), "");
+
+  const digest = `sha256:${"a".repeat(64)}`;
+  const source = nodeSource();
+  const requested: unknown[][] = [];
+  const resources = ((...args: unknown[]) => { requested.push(args); return source.source; }) as KubeResources;
+  const resourcesStub = getInjectable2({
+    id: "test-size-resources", injectionToken: kubeResourcesInjectionToken, instantiate: () => () => resources,
+  });
+  const di = createContainer("node-runtime-size-test");
+  di.register(resourcesStub, nodeRuntimeStateInjectable, nodeRuntimeDetailsInjectable, containerImageSizeInjectable);
+  const details = di.inject2(nodeRuntimeDetailsInjectable);
+  const sizeFor = di.inject2(containerImageSizeInjectable);
+
+  const rt = details("cluster-a", "worker-a");
+  const sz = sizeFor("cluster-a", "worker-a", digest);
+  let currentSize = sz.get();
+  const a = autorun(() => { rt.get(); });
+  const b = autorun(() => { currentSize = sz.get(); });
+  t.after(a); t.after(b);
+  assert.equal(requested.length, 1, "runtime and Pod size share one Node watch");
+  source.publish([{
+    metadata: { name: "worker-a" },
+    status: { nodeInfo: { containerRuntimeVersion: "containerd://1.7.24" }, images: [{ names: [digest], sizeBytes: 1024 * 1024 }] },
+  }]);
+  source.subscriptions[0].resolve();
+  await Promise.resolve();
+  assert.equal(currentSize.label, "1 MiB");
+  assert.equal(currentSize.maxBytes, 1024 * 1024);
+});

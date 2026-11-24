@@ -4,6 +4,8 @@ import { observer } from "mobx-react";
 import type { CSSProperties, KeyboardEvent } from "react";
 import { logsStateInjectable } from "./logs-state.injectable";
 import { clusterHeadingInjectable } from "./cluster-heading.injectable";
+import { imageActionsInjectable } from "./images-state.injectable";
+import { openImageInExplorerInjectable } from "./navigation-actions.injectable";
 import type { LogFilter } from "./log-model";
 
 const labels = { namespace: "Namespace", pod: "Pod", container: "Container", image: "Image", severity: "Severity" } as const;
@@ -20,6 +22,14 @@ function formatted(value: string) { try { return JSON.stringify(JSON.parse(value
 function fieldFilterToken(key: string, value: string): string {
   return /\s/.test(value) && !value.includes('"') ? `${key}:"${value}"` : `${key}:${value}`;
 }
+const LogSourceActions = ({ clusterId, namespace, podName, image }: { clusterId: string; namespace: string; podName: string; image: string }) => {
+  const actions = useSyncInject(imageActionsInjectable, clusterId);
+  const openImage = useSyncInject(openImageInExplorerInjectable, clusterId);
+  return <div className="lle-drawer-actions">
+    <button type="button" onClick={() => void actions.openPod({ namespace, podName })}>Open Pod details</button>
+    {image && <button type="button" onClick={() => void openImage(image, namespace).catch(() => undefined)}>View in Image Explorer</button>}
+  </div>;
+};
 export const LogsView = observer(({ clusterId }: { clusterId: string }) => {
   const state = useSyncInject(logsStateInjectable, clusterId);
   const v = state.view.get();
@@ -42,7 +52,7 @@ export const LogsView = observer(({ clusterId }: { clusterId: string }) => {
       const target = event.target as HTMLElement;
       if (event.key === "/" && !["INPUT", "SELECT", "TEXTAREA"].includes(target.tagName)) { event.preventDefault(); event.currentTarget.querySelector<HTMLInputElement>(".lle-search")?.focus(); }
       if (event.key === "Escape") {
-        if (target instanceof HTMLInputElement && target.classList.contains("lle-search") && v.filter.text) { event.preventDefault(); state.setFilter("text", ""); }
+        if (target.tagName === "INPUT" && target.classList?.contains("lle-search") && v.filter.text) { event.preventDefault(); state.setFilter("text", ""); }
         else state.select(undefined);
       }
     }}>
@@ -85,7 +95,7 @@ export const LogsView = observer(({ clusterId }: { clusterId: string }) => {
         </div>
         <footer className="lle-footer"><span>{v.busy ? `Loaded ${v.progress.completed} / ${v.progress.total} containers · showing available results · next refresh waits` : v.auto ? "Auto-refresh on · inspecting or scrolling pauses it" : "Auto-refresh off · snapshot held"}</span><div><button type="button" disabled={v.page === 0 && !v.hasEarlier} onClick={() => state.setPage(Math.max(0, v.page - 1))}>Previous</button><span>Page {v.page + 1} / {v.pages}</span><button type="button" disabled={!v.hasMore} onClick={() => state.setPage(v.page + 1)}>Next</button></div></footer>
       </main>
-      {v.selected && <Div $className="lle-drawer" $backgroundColor="backgroundPrimary" $color="textDefault" role="complementary" aria-label="Log entry details"><div className="lle-drawerhead"><strong>Log details</strong><button type="button" aria-label="Close log details" onClick={() => state.select(undefined)}>×</button></div><div className="lle-drawerbody"><time>{time(v.selected.timestamp)}</time><p><span className={`lle-severity ${v.selected.severity}`}>{v.selected.severity}</span> · {v.selected.severityEvidence}</p><button type="button" onClick={() => void state.copy(v.selected!.message)}>Copy raw message</button><pre>{formatted(v.selected.message)}</pre>{v.selected.truncated && <p className="lle-banner">This line was truncated to protect memory.</p>}<h3>Structured fields</h3><dl>{structuredFields(v.selected.message).map(([key, value]) => <div key={key}><dt>{key}</dt><dd><button type="button" title="Filter loaded logs by this field" onClick={() => state.setFilter("text", fieldFilterToken(key, value))}>{value}</button></dd></div>)}</dl><h3>Source metadata</h3><dl>{([ ["namespace", v.selected.source.namespace], ["pod", v.selected.source.podName], ["container", v.selected.source.containerName], ["image", v.selected.source.requestedImage] ] as const).map(([field, value]) => <div key={field}><dt>{labels[field]}</dt><dd><button type="button" onClick={() => state.setFilter(field, value)}>{value}</button></dd></div>)}<dt>Node</dt><dd>{v.selected.source.nodeName || "Unavailable"}</dd></dl><h3>Nearby loaded lines · same container</h3><p className="lle-muted">Up to 30 lines within ±30 seconds. Context is limited to this snapshot.</p>{v.context.map(e => <button type="button" className="lle-context" key={e.id} onClick={() => state.select(e)}><time>{e.timestamp.slice(11)}</time> {e.message.slice(0, 300)}</button>)}</div></Div>}
+      {v.selected && <Div $className="lle-drawer" $backgroundColor="backgroundPrimary" $color="textDefault" role="complementary" aria-label="Log entry details"><div className="lle-drawerhead"><strong>Log details</strong><button type="button" aria-label="Close log details" onClick={() => state.select(undefined)}>×</button></div><div className="lle-drawerbody"><time>{time(v.selected.timestamp)}</time><p><span className={`lle-severity ${v.selected.severity}`}>{v.selected.severity}</span> · {v.selected.severityEvidence}</p><button type="button" onClick={() => void state.copy(v.selected!.message)}>Copy raw message</button><pre>{formatted(v.selected.message)}</pre>{v.selected.truncated && <p className="lle-banner">This line was truncated to protect memory.</p>}<h3>Structured fields</h3><dl>{structuredFields(v.selected.message).map(([key, value]) => <div key={key}><dt>{key}</dt><dd><button type="button" title="Filter loaded logs by this field" onClick={() => state.setFilter("text", fieldFilterToken(key, value))}>{value}</button></dd></div>)}</dl><h3>Source metadata</h3><LogSourceActions clusterId={clusterId} namespace={v.selected.source.namespace} podName={v.selected.source.podName} image={v.selected.source.requestedImage} /><dl>{([ ["namespace", v.selected.source.namespace], ["pod", v.selected.source.podName], ["container", v.selected.source.containerName], ["image", v.selected.source.requestedImage] ] as const).map(([field, value]) => <div key={field}><dt>{labels[field]}</dt><dd><button type="button" onClick={() => state.setFilter(field, value)}>{value}</button></dd></div>)}<dt>Node</dt><dd>{v.selected.source.nodeName || "Unavailable"}</dd></dl><h3>Nearby loaded lines · same container</h3><p className="lle-muted">Up to 30 lines within ±30 seconds. Context is limited to this snapshot.</p>{v.context.map(e => <button type="button" className="lle-context" key={e.id} onClick={() => state.select(e)}><time>{e.timestamp.slice(11)}</time> {e.message.slice(0, 300)}</button>)}</div></Div>}
     </div>
   </Div>;
 });

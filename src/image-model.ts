@@ -3,6 +3,7 @@ import { isValidImageDigest } from "./registry-model";
 interface ContainerSpecLike {
   readonly name: string;
   readonly image?: string;
+  readonly imagePullPolicy?: string;
 }
 
 interface ContainerStatusLike {
@@ -13,11 +14,11 @@ interface ContainerStatusLike {
   readonly restartCount?: number;
   readonly state?: {
     readonly running?: unknown;
-    readonly waiting?: unknown;
-    readonly terminated?: unknown;
+    readonly waiting?: { readonly reason?: string; readonly message?: string } | unknown;
+    readonly terminated?: { readonly reason?: string; readonly exitCode?: number } | unknown;
   };
   readonly lastState?: {
-    readonly terminated?: unknown;
+    readonly terminated?: { readonly reason?: string; readonly exitCode?: number } | unknown;
   };
 }
 
@@ -30,6 +31,7 @@ export interface PodLike {
   };
   readonly spec?: {
     readonly nodeName?: string;
+    readonly imagePullSecrets?: readonly { readonly name?: string }[];
     readonly containers?: readonly ContainerSpecLike[];
     readonly initContainers?: readonly ContainerSpecLike[];
     readonly ephemeralContainers?: readonly ContainerSpecLike[];
@@ -54,9 +56,14 @@ export interface ContainerImage {
   readonly imageID: string;
   readonly nodeName: string;
   readonly state: "running" | "waiting" | "terminated" | "unknown";
+  readonly stateReason: string;
+  readonly lastTerminatedReason: string;
   readonly ready: boolean;
   readonly restartCount: number;
   readonly hasPrevious: boolean;
+  readonly imagePullPolicy: string;
+  readonly imagePullSecrets: readonly string[];
+  readonly pullError: boolean;
 }
 
 export interface ImageVariant {
@@ -75,6 +82,8 @@ export interface ImageGroup {
   readonly variants: ImageVariant[];
   readonly containerCount: number;
   readonly runningCount: number;
+  readonly pullErrorCount: number;
+  readonly mutableTag: boolean;
   readonly namespaces: string[];
   readonly namespaceUsages: NamespaceUsage[];
   readonly multipleIDs: boolean;
@@ -86,6 +95,8 @@ export interface ImageMetadataFilters {
   readonly tagOrPin?: string;
   readonly pinning?: ImagePinning;
   readonly multipleNamespacesOnly?: boolean;
+  readonly pullErrorsOnly?: boolean;
+  readonly mutableTagOnly?: boolean;
 }
 
 export interface NamespaceUsage {
@@ -147,6 +158,18 @@ function containerState(status: ContainerStatusLike | undefined): ContainerImage
   return "unknown";
 }
 
+const pullErrorReason = /^(?:ImagePullBackOff|ErrImagePull|InvalidImageName|RegistryUnavailable)$/i;
+
+function reasonOf(state: unknown): string {
+  return state && typeof state === "object" && "reason" in state && typeof state.reason === "string"
+    ? state.reason.trim()
+    : "";
+}
+
+function isMutableTag(reference: ReturnType<typeof parseImageReference>): boolean {
+  return !reference.pinnedDigest && (reference.tag === "latest" || reference.tag === "(implicit)");
+}
+
 export function collectContainerImages(
   pods: readonly PodLike[],
   runningOnly = true,
@@ -158,6 +181,9 @@ export function collectContainerImages(
     const podName = pod.metadata?.name ?? "";
     const podUID = pod.metadata?.uid ?? `${namespace}/${podName}`;
     const nodeName = pod.spec?.nodeName ?? "";
+    const imagePullSecrets = [...new Set((pod.spec?.imagePullSecrets ?? [])
+      .map((secret) => typeof secret?.name === "string" ? secret.name.trim() : "")
+      .filter(Boolean))];
     const categories = [
       ["container", pod.spec?.containers, pod.status?.containerStatuses],
       ["init", pod.spec?.initContainers, pod.status?.initContainerStatuses],
@@ -177,6 +203,10 @@ export function collectContainerImages(
 
         const restartCount = typeof status?.restartCount === "number" && status.restartCount > 0 ? Math.floor(status.restartCount) : 0;
         const hasPrevious = restartCount > 0 || status?.lastState?.terminated != null;
+        const stateReason = state === "waiting" ? reasonOf(status?.state?.waiting)
+          : state === "terminated" ? reasonOf(status?.state?.terminated) : "";
+        const lastTerminatedReason = reasonOf(status?.lastState?.terminated);
+        const pullError = state === "waiting" && pullErrorReason.test(stateReason);
 
         images.push({
           id: `${podUID}:${kind}:${container.name}`,
@@ -190,9 +220,14 @@ export function collectContainerImages(
           imageID: status?.imageID ?? "",
           nodeName,
           state,
+          stateReason,
+          lastTerminatedReason,
           ready: status?.ready === true,
           restartCount,
           hasPrevious,
+          imagePullPolicy: typeof container.imagePullPolicy === "string" ? container.imagePullPolicy.trim() : "",
+          imagePullSecrets,
+          pullError,
         });
       }
     }
@@ -216,10 +251,14 @@ export function summarizeNamespaceUsage(containers: readonly ContainerImage[]): 
 function matchesMetadata(
   reference: ReturnType<typeof parseImageReference>,
   namespaceCount: number,
+  pullErrorCount: number,
+  mutableTag: boolean,
   tagOrPinNeedle: string,
   filters: ImageMetadataFilters,
 ): boolean {
   if (filters.multipleNamespacesOnly && namespaceCount < 2) return false;
+  if (filters.pullErrorsOnly && pullErrorCount < 1) return false;
+  if (filters.mutableTagOnly && !mutableTag) return false;
   const pinned = Boolean(reference.pinnedDigest);
   if ((filters.pinning === "pinned" && !pinned) || (filters.pinning === "unpinned" && pinned)) return false;
   return !tagOrPinNeedle || (reference.tag !== "(implicit)" && reference.tag.toLowerCase().includes(tagOrPinNeedle))
@@ -247,7 +286,7 @@ export function filterImageGroups<T extends ImageGroup>(
   const needle = query.trim().toLowerCase();
   const tagOrPinNeedle = (filters.tagOrPin ?? "").trim().toLowerCase();
   return groups.filter((group) => (!multipleOnly || group.multipleIDs)
-    && matchesMetadata(group, group.namespaceUsages.length, tagOrPinNeedle, filters)
+    && matchesMetadata(group, group.namespaceUsages.length, group.pullErrorCount, group.mutableTag, tagOrPinNeedle, filters)
     && (!needle || matchesReference(group.requestedImage, group, needle)
       || group.variants.some((variant) => variant.containers.some((container) => matchesContainer(container, needle)))));
 }
@@ -277,7 +316,9 @@ export function groupImages(
   for (const [requestedImage, imageContainers] of byImage) {
     const reference = parseImageReference(requestedImage);
     const namespaceUsages = summarizeNamespaceUsage(imageContainers);
-    if (!matchesMetadata(reference, namespaceUsages.length, tagOrPinNeedle, filters)) continue;
+    const pullErrorCount = imageContainers.filter((container) => container.pullError).length;
+    const mutableTag = isMutableTag(reference);
+    if (!matchesMetadata(reference, namespaceUsages.length, pullErrorCount, mutableTag, tagOrPinNeedle, filters)) continue;
     const byID = new Map<string, ContainerImage[]>();
 
     for (const container of imageContainers) {
@@ -311,6 +352,8 @@ export function groupImages(
       })),
       containerCount: imageContainers.length,
       runningCount: imageContainers.filter((container) => container.state === "running").length,
+      pullErrorCount,
+      mutableTag,
       namespaces: namespaceUsages.map((usage) => usage.namespace),
       namespaceUsages,
       multipleIDs,

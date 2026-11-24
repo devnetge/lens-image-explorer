@@ -1,11 +1,14 @@
 import { getTabKind, getTabKindInjectableBunch, openTabInjectionToken, focusTabInjectionToken, tabIsOpenInjectionToken, type TabProps } from "@k8slens/tab-contracts";
 import { mainViewTabHostKind } from "@k8slens/main-view-contracts";
 import { clusterGroupNavigatorItemKind, connectClusterInjectionToken } from "@k8slens/cluster-contracts";
-import { getNavigationTargetKind, getNavigationTargetInjectableBunch, navigateToInjectionToken } from "@k8slens/navigation-contracts";
+import { getNavigationTargetInjectableBunch, navigateToInjectionToken } from "@k8slens/navigation-contracts";
 import { getNavigatorItemKind, getNavigatorItemKindInjectableBunch2, type NavigatorItemProps } from "@k8slens/navigator-contracts";
 import { NavigatorItemLabel, NavigatorLeafIndicator } from "@k8slens/navigator-components";
 import { computed } from "mobx";
 import { ImagesView } from "./images-view";
+import { imagesNavigationKind } from "./navigation-targets";
+
+export { imagesNavigationKind };
 
 export const imagesTabKind = getTabKind()("image-explorer");
 const ImagesTab = ({ tabId }: TabProps<typeof mainViewTabHostKind>) => <ImagesView clusterId={tabId} />;
@@ -16,7 +19,6 @@ export const imagesTabBunch = getTabKindInjectableBunch({
   Component: ImagesTab, Title: ImagesTitle,
 });
 
-export const imagesNavigationKind = getNavigationTargetKind<{ clusterId: string }>()("lens-image-explorer-images");
 export const imagesNavigationBunch = getNavigationTargetInjectableBunch({
   kind: imagesNavigationKind,
   preconditions: [{ consumptions: [connectClusterInjectionToken], instantiate: (di) => {

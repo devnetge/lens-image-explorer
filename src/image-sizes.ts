@@ -6,6 +6,10 @@ export interface NodeLike {
     readonly name?: string;
   };
   readonly status?: {
+    readonly nodeInfo?: {
+      readonly architecture?: string;
+      readonly containerRuntimeVersion?: string;
+    };
     readonly images?: readonly {
       readonly names?: readonly string[];
       readonly sizeBytes?: number;

@@ -1151,3 +1151,71 @@ test("Image Explorer scopes and labels DaemonSet and Job workloads from observed
   assert.deepEqual(current.groups.map(({ requestedImage }) => requestedImage), ["example/migrate:v1"]);
   assert.deepEqual(current.workloads.map(({ name }) => name), ["migrate"]);
 });
+
+test("pull-error toggle surfaces waiting pull failures, tracks mutable tags, and attaches node architectures", async (t) => {
+  const pods = resourceSource<WorkloadPodLike>();
+  const nodes = resourceSource<NodeLike>();
+  const state = createImagesState(() => pods.source, () => nodes.source);
+  let current = state.view.get();
+  const dispose = autorun(() => { current = state.view.get(); });
+  t.after(dispose);
+
+  pods.publish([
+    {
+      metadata: { uid: "p-amd", name: "api-amd", namespace: "prod" },
+      spec: { nodeName: "node-amd", containers: [{ name: "app", image: "example/api:latest" }] },
+      status: { containerStatuses: [{ name: "app", imageID: "sha256:aaa", state: { running: {} }, ready: true }] },
+    },
+    {
+      metadata: { uid: "p-arm", name: "api-arm", namespace: "prod" },
+      spec: { nodeName: "node-arm", containers: [{ name: "app", image: "example/api:latest" }] },
+      status: { containerStatuses: [{ name: "app", imageID: "sha256:bbb", state: { running: {} }, ready: true }] },
+    },
+    {
+      metadata: { uid: "p-err", name: "broken-0", namespace: "prod" },
+      spec: { nodeName: "node-amd", containers: [{ name: "app", image: "example/broken:v2" }] },
+      status: { containerStatuses: [{ name: "app", state: { waiting: { reason: "ImagePullBackOff" } } }] },
+    },
+  ]);
+  nodes.publish([
+    { metadata: { name: "node-amd" }, status: { nodeInfo: { architecture: "amd64" } } },
+    { metadata: { name: "node-arm" }, status: { nodeInfo: { architecture: "arm64" } } },
+  ]);
+  pods.subscriptions[0].resolve();
+  nodes.subscriptions[0].resolve();
+  await Promise.resolve();
+
+  // Even while runningOnly is active, pullErrorCount alerts the user in the header.
+  assert.equal(current.pullErrorCount, 1);
+  assert.equal(current.groups.length, 1);
+  assert.deepEqual(current.groups[0].architectures, ["amd64", "arm64"]);
+  assert.equal(current.groups[0].mutableTag, true);
+
+  // Toggling pull errors automatically disables runningOnly so ImagePullBackOff pods appear immediately.
+  state.togglePullErrorsOnly();
+  assert.equal(state.pullErrorsOnly.get(), true);
+  assert.equal(state.runningOnly.get(), false);
+  assert.deepEqual(current.groups.map((g) => g.requestedImage), ["example/broken:v2"]);
+
+  state.clearFilter("pullErrorsOnly");
+  state.setMutableTagOnly({ currentTarget: { checked: true } } as ChangeEvent<HTMLInputElement>);
+  assert.deepEqual(current.groups.map((g) => g.requestedImage), ["example/api:latest"]);
+
+  // focusImage clears conflicting filters, sets namespace/search, and expands the target image.
+  state.focusImage("example/broken:v2", "prod");
+  assert.equal(state.search.get(), "example/broken:v2");
+  assert.equal(state.namespace.get(), "prod");
+  assert.equal(state.mutableTagOnly.get(), false);
+  assert.equal(state.runningOnly.get(), false);
+  assert.equal(state.expanded.has("example/broken:v2"), true);
+});
+
+test("imageActionsInjectable opens Node details via navigateToKubeResourceDetailsInjectionToken", async () => {
+  const navigated: unknown[] = [];
+  const actions = actionsForTest(async (params?: unknown) => { navigated.push(params); });
+  await actions.openNode("");
+  assert.equal(navigated.length, 0);
+  await actions.openNode("worker-1");
+  assert.equal(navigated.length, 1);
+  assert.deepEqual((navigated[0] as { ref: unknown }).ref, { name: "worker-1" });
+});

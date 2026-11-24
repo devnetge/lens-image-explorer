@@ -123,7 +123,9 @@ export const imageExplorerStyles = asStylesheet({
     }
     .lie-explorer .stat-btn:hover { color: var(--lx-text); text-decoration-color: var(--lx-text-2); }
     .lie-explorer .stat-btn.on, .lie-explorer .stat-btn.on b { color: var(--lx-accent-text); text-decoration-color: var(--lx-accent-text); }
+    .lie-explorer .stat-btn.warn-stat, .lie-explorer .stat-btn.warn-stat b { color: var(--lx-warn); text-decoration-color: var(--lx-warn); }
     .lie-explorer .stat-btn:focus-visible { outline: 2px solid var(--lx-accent); outline-offset: 1px; }
+    .lie-pod-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
     .lie-explorer .lx-head-actions { display: flex; align-items: center; gap: 10px; margin-left: auto; }
     .lie-explorer .refreshed { font-size: 11.5px; color: var(--lx-text-3); font-variant-numeric: tabular-nums; white-space: nowrap; }
 

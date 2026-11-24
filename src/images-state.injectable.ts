@@ -10,6 +10,8 @@ import { createImageSizeLookup, type ImageSize, type NodeLike } from "./image-si
 import { createResourceState } from "./resource-state";
 import { filterPodsByWorkload, listWorkloads, createWorkloadResolver, type WorkloadKind, type WorkloadPodLike, type ReplicaSetLike, type WorkloadResourceLike, type NamespaceLike } from "./workload-model";
 
+import { parseNodeArchitecture } from "./node-runtime";
+
 export interface ExplorerMetadataSources {
   readonly namespaces?: () => Subscribable<readonly NamespaceLike[]>;
   readonly replicaSets?: (namespace?: string) => Subscribable<readonly ReplicaSetLike[]>;
@@ -20,11 +22,12 @@ export interface ExplorerMetadataSources {
 export type SizedImageGroup = Omit<ImageGroup, "variants"> & {
   readonly size: ImageSize;
   readonly summaryID: string;
+  readonly architectures: readonly string[];
   readonly variants: (ImageVariant & { readonly size: ImageSize })[];
 };
 
 export type ImageFilterId = "search" | "tagOrPin" | "pinning" | "namespace" | "workloadType" | "workloadID"
-  | "runningOnly" | "multipleOnly" | "multipleNamespacesOnly";
+  | "runningOnly" | "multipleOnly" | "multipleNamespacesOnly" | "pullErrorsOnly" | "mutableTagOnly";
 
 export interface ActiveImageFilter {
   readonly id: ImageFilterId;
@@ -45,7 +48,7 @@ export const imageActionsInjectable = getInjectable2({
   id: "lens-image-explorer-actions",
   consumptions: [navigateToKubeResourceDetailsInjectionToken],
   instantiate: (di) => {
-    const navigateToPod = di.inject(navigateToKubeResourceDetailsInjectionToken)();
+    const navigateToResource = di.inject(navigateToKubeResourceDetailsInjectionToken)();
 
     return (clusterId: string) => {
       const feedback = observable.box("");
@@ -82,13 +85,23 @@ export const imageActionsInjectable = getInjectable2({
           runInAction(() => { feedback.set(message); copyFeedback.set({ value, status }); });
           if (current === copyGeneration) copyTimer = setTimeout(() => { if (current === copyGeneration) clearCopyFeedback(); }, 1500);
         },
-        openPod: async (container: ContainerImage) => {
+        openPod: async (container: Pick<ContainerImage, "namespace" | "podName">) => {
           try {
-            await navigateToPod({ clusterId, kind: podKind, apiVersion: coreV1,
+            await navigateToResource({ clusterId, kind: podKind, apiVersion: coreV1,
               ref: { namespace: container.namespace, name: container.podName } });
           } catch (error) {
             if (!isNavigationSupersededError(error)) {
               runInAction(() => { copyMessage = undefined; feedback.set(error instanceof Error ? error.message : "Unable to open pod details."); });
+            }
+          }
+        },
+        openNode: async (nodeName: string) => {
+          if (!nodeName) return;
+          try {
+            await navigateToResource({ clusterId, kind: nodeKind, apiVersion: coreV1, ref: { name: nodeName } });
+          } catch (error) {
+            if (!isNavigationSupersededError(error)) {
+              runInAction(() => { copyMessage = undefined; feedback.set(error instanceof Error ? error.message : "Unable to open node details."); });
             }
           }
         },
@@ -114,6 +127,8 @@ export function createImagesState(
   const runningOnly = observable.box(true);
   const multipleOnly = observable.box(false);
   const multipleNamespacesOnly = observable.box(false);
+  const pullErrorsOnly = observable.box(false);
+  const mutableTagOnly = observable.box(false);
   const workloadType = observable.box<"" | WorkloadKind>("");
   const workloadID = observable.box("");
   const expanded = observable.set<string>();
@@ -130,20 +145,36 @@ export function createImagesState(
   const scopedMetadata = [replicaSets, deployments, statefulSets];
 
   const nodeSizeLookup = computed(() => createImageSizeLookup(nodes.read([])));
+  const nodeArchitectures = computed(() => {
+    const map = new Map<string, string>();
+    for (const node of nodes.read([])) {
+      const name = node.metadata?.name;
+      const arch = parseNodeArchitecture(node.status?.nodeInfo?.architecture);
+      if (name && arch && !map.has(name)) map.set(name, arch);
+    }
+    return map;
+  });
 
   const inventory = computed(() => {
     const podValues = pods.read([]);
     const replicas = replicaSets.read([]);
     const selectedPods = filterPodsByWorkload(podValues, replicas, workloadType.get(), workloadID.get());
-    const containers = collectContainerImages(selectedPods, runningOnly.get());
+    const allContainers = collectContainerImages(selectedPods, false);
+    const containers = runningOnly.get() ? allContainers.filter((container) => container.state === "running") : allContainers;
+    const pullErrorRefs = new Set<string>();
+    for (const container of allContainers) if (container.pullError) pullErrorRefs.add(container.requestedImage);
     const sizeFor = nodeSizeLookup.get();
+    const archByNode = nodeArchitectures.get();
     const allGroups: SizedImageGroup[] = groupImages(containers).map((group) => {
       const known = group.variants.filter((variant) => variant.imageID);
+      const groupContainers = group.variants.flatMap((variant) => variant.containers);
+      const architectures = [...new Set(groupContainers.map((container) => archByNode.get(container.nodeName) ?? "").filter(Boolean))].sort();
       return {
         ...group,
         summaryID: group.multipleIDs ? `${known.length} image IDs`
           : known[0] ? `${known[0].shortID}${known.length < group.variants.length ? " + unreported" : ""}` : "Not reported yet",
-        size: sizeFor(group.variants.flatMap((variant) => variant.containers)),
+        architectures,
+        size: sizeFor(groupContainers),
         variants: group.variants.map((variant) => ({ ...variant, size: sizeFor(variant.containers) })),
       };
     });
@@ -153,7 +184,7 @@ export function createImagesState(
       const workload = resolveWorkload(pod);
       if (workload) workloadLabels.set(pod.metadata?.uid ?? `${pod.metadata?.namespace ?? ""}/${pod.metadata?.name ?? ""}`, `${workload.kind}/${workload.name}`);
     }
-    return { containers, allGroups, workloadLabels };
+    return { containers, allGroups, workloadLabels, pullErrorCount: pullErrorRefs.size };
   });
 
   const scopeOptions = computed(() => {
@@ -205,20 +236,24 @@ export function createImagesState(
     if (runningOnly.get()) filters.push({ id: "runningOnly", label: "Running containers only" });
     if (multipleOnly.get()) filters.push({ id: "multipleOnly", label: "Multiple image IDs only" });
     if (multipleNamespacesOnly.get()) filters.push({ id: "multipleNamespacesOnly", label: "Multiple namespaces only" });
+    if (pullErrorsOnly.get()) filters.push({ id: "pullErrorsOnly", label: "Pull errors only" });
+    if (mutableTagOnly.get()) filters.push({ id: "mutableTagOnly", label: "Mutable tags only" });
     return filters;
   });
   const scopeCount = computed(() => Number(Boolean(namespace.get())) + Number(Boolean(workloadType.get()))
-    + Number(Boolean(workloadID.get())) + Number(!runningOnly.get()) + Number(multipleOnly.get()) + Number(multipleNamespacesOnly.get()));
+    + Number(Boolean(workloadID.get())) + Number(!runningOnly.get()) + Number(multipleOnly.get()) + Number(multipleNamespacesOnly.get())
+    + Number(pullErrorsOnly.get()) + Number(mutableTagOnly.get()));
   const hasActiveFilters = computed(() => activeFilters.get().length > 0);
   const showReset = computed(() => Boolean(search.get() || tagOrPin.get() || pinning.get() !== "all" || namespace.get()
     || namespaceDraft.get() || namespaceManual.get() || workloadType.get() || workloadID.get() || !runningOnly.get()
-    || multipleOnly.get() || multipleNamespacesOnly.get()));
+    || multipleOnly.get() || multipleNamespacesOnly.get() || pullErrorsOnly.get() || mutableTagOnly.get()));
 
   const view = computed(() => {
-    const { containers, allGroups, workloadLabels } = inventory.get();
+    const { containers, allGroups, workloadLabels, pullErrorCount } = inventory.get();
     const { namespaces, workloads } = scopeOptions.get();
     const groups = filterImageGroups(allGroups, search.get(), multipleOnly.get(), {
       tagOrPin: tagOrPin.get(), pinning: pinning.get(), multipleNamespacesOnly: multipleNamespacesOnly.get(),
+      pullErrorsOnly: pullErrorsOnly.get(), mutableTagOnly: mutableTagOnly.get(),
     });
     groups.sort((a, b) => {
       if (sort.get() === "size") {
@@ -242,6 +277,7 @@ export function createImagesState(
       imageCount: allGroups.length,
       containerCount: containers.length,
       multipleCount: allGroups.filter((group) => group.multipleIDs).length,
+      pullErrorCount,
       namespaceCount: new Set(containers.map((container) => container.namespace)).size,
     };
   });
@@ -273,6 +309,8 @@ export function createImagesState(
           tagOrPin: chip.id === "tagOrPin" ? "" : tagOrPin.get(),
           pinning: chip.id === "pinning" ? "all" : pinning.get(),
           multipleNamespacesOnly: chip.id === "multipleNamespacesOnly" ? false : multipleNamespacesOnly.get(),
+          pullErrorsOnly: chip.id === "pullErrorsOnly" ? false : pullErrorsOnly.get(),
+          mutableTagOnly: chip.id === "mutableTagOnly" ? false : mutableTagOnly.get(),
         }).length;
       if (count) relaxed.push({ ...chip, count });
     }
@@ -306,6 +344,8 @@ export function createImagesState(
       case "runningOnly": runningOnly.set(false); break;
       case "multipleOnly": multipleOnly.set(false); break;
       case "multipleNamespacesOnly": multipleNamespacesOnly.set(false); break;
+      case "pullErrorsOnly": pullErrorsOnly.set(false); break;
+      case "mutableTagOnly": mutableTagOnly.set(false); break;
     }
   });
   const resetAllFilters = action(() => {
@@ -313,15 +353,36 @@ export function createImagesState(
     namespaceManual.set(false); changeNamespace("");
     if (workloadType.get() || workloadID.get()) changeWorkloadType("");
     runningOnly.set(true); multipleOnly.set(false); multipleNamespacesOnly.set(false);
+    pullErrorsOnly.set(false); mutableTagOnly.set(false);
   });
+  const applyPullErrorsOnly = (enabled: boolean) => {
+    pullErrorsOnly.set(enabled);
+    // Pull errors occur on waiting containers; clear runningOnly so matching containers become visible immediately.
+    if (enabled && runningOnly.get()) runningOnly.set(false);
+  };
 
   return {
-    view, search, tagOrPin, pinning, namespace, namespaceDraft, namespaceError, runningOnly, multipleOnly, multipleNamespacesOnly, expanded, sort, descending, workloadType, workloadID,
+    view, search, tagOrPin, pinning, namespace, namespaceDraft, namespaceError, runningOnly, multipleOnly, multipleNamespacesOnly, pullErrorsOnly, mutableTagOnly, expanded, sort, descending, workloadType, workloadID,
     namespaceManual, scopeOpen, activeFilters, scopeCount, hasActiveFilters, showReset, clearFilter, resetAllFilters,
     namespaceExpanded, relaxedFilters,
     toggleScope: action(() => scopeOpen.set(!scopeOpen.get())),
     toggleNamespaces: action((id: string) => { namespaceExpanded.has(id) ? namespaceExpanded.delete(id) : namespaceExpanded.add(id); }),
     toggleMultipleOnly: action(() => multipleOnly.set(!multipleOnly.get())),
+    togglePullErrorsOnly: action(() => applyPullErrorsOnly(!pullErrorsOnly.get())),
+    focusImage: action((image: string, targetNamespace?: string) => {
+      search.set(image);
+      tagOrPin.set("");
+      pinning.set("all");
+      multipleOnly.set(false);
+      multipleNamespacesOnly.set(false);
+      pullErrorsOnly.set(false);
+      mutableTagOnly.set(false);
+      runningOnly.set(false);
+      if (workloadType.get() || workloadID.get()) changeWorkloadType("");
+      namespaceManual.set(false);
+      changeNamespace(targetNamespace ?? "");
+      if (image) expanded.add(image);
+    }),
     setSearch: action((event: ChangeEvent<HTMLInputElement>) => search.set(event.currentTarget.value)),
     setTagOrPin: action((event: ChangeEvent<HTMLInputElement>) => tagOrPin.set(event.currentTarget.value)),
     selectPinning: action((event: ChangeEvent<HTMLSelectElement>) => {
@@ -358,6 +419,8 @@ export function createImagesState(
     setRunningOnly: action((event: ChangeEvent<HTMLInputElement>) => runningOnly.set(event.currentTarget.checked)),
     setMultipleOnly: action((event: ChangeEvent<HTMLInputElement>) => multipleOnly.set(event.currentTarget.checked)),
     setMultipleNamespacesOnly: action((event: ChangeEvent<HTMLInputElement>) => multipleNamespacesOnly.set(event.currentTarget.checked)),
+    setPullErrorsOnly: action((event: ChangeEvent<HTMLInputElement>) => applyPullErrorsOnly(event.currentTarget.checked)),
+    setMutableTagOnly: action((event: ChangeEvent<HTMLInputElement>) => mutableTagOnly.set(event.currentTarget.checked)),
     toggleExpanded: action((id: string) => { expanded.has(id) ? expanded.delete(id) : expanded.add(id); }),
     sortBy: action((column: "image" | "tag" | "size" | "count") => {
       descending.set(sort.get() === column ? !descending.get() : column === "count" || column === "size");

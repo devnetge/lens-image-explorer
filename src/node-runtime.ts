@@ -1,6 +1,15 @@
 export interface RuntimeNodeLike {
   readonly metadata?: { readonly name?: string };
-  readonly status?: { readonly nodeInfo?: { readonly containerRuntimeVersion?: string } };
+  readonly status?: {
+    readonly nodeInfo?: {
+      readonly containerRuntimeVersion?: string;
+      readonly architecture?: string;
+    };
+    readonly images?: readonly {
+      readonly names?: readonly string[];
+      readonly sizeBytes?: number;
+    }[];
+  };
 }
 
 export interface NodeRuntimeInfo {
@@ -10,6 +19,13 @@ export interface NodeRuntimeInfo {
   readonly version: string;
   readonly reported: string;
   readonly reason: string;
+}
+
+/** Parse only a safe Node-reported architecture token (e.g. amd64, arm64). */
+export function parseNodeArchitecture(architecture: string | undefined): string {
+  if (typeof architecture !== "string") return "";
+  const trimmed = architecture.trim();
+  return /^[A-Za-z0-9._-]{1,32}$/.test(trimmed) ? trimmed : "";
 }
 
 /** Parse only a safe Node-reported runtime/version pair, preserving vendor version suffixes. */
@@ -28,17 +44,16 @@ function unavailable(reason: string): NodeRuntimeInfo {
   return { available: false, label: "Unavailable", runtime: "", version: "", reported: "", reason };
 }
 
-/** Resolve the Pod's exact assigned Node; image-ID schemes never establish a runtime or version. */
-export function describeNodeRuntime(
+/** Resolve one pre-indexed Node record without rescanning every Node in the cluster. */
+export function describeNodeRuntimeFromNode(
   nodeName: string,
-  nodes: readonly RuntimeNodeLike[],
+  node: RuntimeNodeLike | undefined,
   unavailableReason?: string,
 ): NodeRuntimeInfo {
   if (!nodeName) return unavailable("The Pod has not been assigned to a Node.");
   if (unavailableReason) {
     return unavailable("Node runtime information is unavailable because Node data could not be read or has not loaded.");
   }
-  const node = nodes.find((candidate) => candidate.metadata?.name === nodeName);
   if (!node) return unavailable("The assigned Node is not present in the available Node data.");
   const reported = node.status?.nodeInfo?.containerRuntimeVersion;
   if (!reported) return unavailable("The assigned Node has not reported a container runtime and version.");
@@ -48,4 +63,14 @@ export function describeNodeRuntime(
     available: true, label: `${parsed.runtime} ${parsed.version}`, ...parsed,
     reason: "Reported by the Pod's assigned Node. This is the Node runtime and version, not the image version or execution handler.",
   };
+}
+
+/** Resolve the Pod's exact assigned Node; image-ID schemes never establish a runtime or version. */
+export function describeNodeRuntime(
+  nodeName: string,
+  nodes: readonly RuntimeNodeLike[],
+  unavailableReason?: string,
+): NodeRuntimeInfo {
+  if (!nodeName || unavailableReason) return describeNodeRuntimeFromNode(nodeName, undefined, unavailableReason);
+  return describeNodeRuntimeFromNode(nodeName, nodes.find((candidate) => candidate.metadata?.name === nodeName));
 }

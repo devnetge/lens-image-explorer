@@ -144,6 +144,40 @@ test("container restartCount and lastState.terminated establish hasPrevious accu
   ]);
 });
 
+test("pull errors, mutable tags, pull policies, and secret names are extracted and filterable", () => {
+  const pullPod: PodLike = {
+    metadata: { uid: "pull", name: "web-0", namespace: "prod" },
+    spec: {
+      imagePullSecrets: [{ name: "ecr-creds" }, { name: "ecr-creds" }, { name: "" }],
+      containers: [
+        { name: "broken", image: "example/app:latest", imagePullPolicy: "Always" },
+        { name: "pinned", image: `example/app@sha256:${hashA}`, imagePullPolicy: "IfNotPresent" },
+        { name: "implicit", image: "nginx" },
+      ],
+    },
+    status: {
+      containerStatuses: [
+        { name: "broken", state: { waiting: { reason: "ImagePullBackOff" } }, restartCount: 0 },
+        { name: "pinned", state: { running: {} }, ready: true, lastState: { terminated: { reason: "OOMKilled" } }, restartCount: 2 },
+        { name: "implicit", state: { running: {} }, ready: true },
+      ],
+    },
+  };
+  const containers = collectContainerImages([pullPod], false);
+  const broken = containers.find((c) => c.containerName === "broken")!;
+  const pinned = containers.find((c) => c.containerName === "pinned")!;
+  assert.equal(broken.pullError, true);
+  assert.equal(broken.stateReason, "ImagePullBackOff");
+  assert.equal(broken.imagePullPolicy, "Always");
+  assert.deepEqual(broken.imagePullSecrets, ["ecr-creds"]);
+  assert.equal(pinned.pullError, false);
+  assert.equal(pinned.lastTerminatedReason, "OOMKilled");
+
+  const groups = groupImages(containers);
+  assert.deepEqual(filterImageGroups(groups, "", false, { pullErrorsOnly: true }).map((g) => g.requestedImage), ["example/app:latest"]);
+  assert.deepEqual(filterImageGroups(groups, "", false, { mutableTagOnly: true }).map((g) => g.requestedImage), ["example/app:latest", "nginx"]);
+});
+
 function replica(uid: string, namespace: string, node: string, imageID?: string): PodLike {
   return {
     metadata: { uid, name: `api-${uid}`, namespace },

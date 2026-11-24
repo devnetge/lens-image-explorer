@@ -30,7 +30,7 @@ test("registry badges keep visibility honest and details available from the keyb
         export { RegistryBadges } from ${source("registry-badges.tsx")};
         export { describeRegistry } from ${source("registry-model.ts")};
         export { registryDetailsInjectable } from ${source("registry-details.injectable.ts")};
-        export { openImageLogsInjectable } from ${source("logs-navigation.injectable.tsx")};
+        export { openImageLogsInjectable, openImageInExplorerInjectable } from ${source("navigation-actions.injectable.ts")};
         export { LogsView } from ${source("logs-view.tsx")};
         export { createLogsState, logsStateInjectable } from ${source("logs-state.injectable.ts")};
         export { ImagesView, FullImageID } from ${source("images-view.tsx")};
@@ -39,7 +39,7 @@ test("registry badges keep visibility honest and details available from the keyb
         export { clusterHeadingInjectable } from ${source("cluster-heading.injectable.ts")};
         export { NodeRuntime, NodeRuntimeLabel } from ${source("node-runtime-view.tsx")};
         export { NamespaceUsage } from ${source("namespace-usage.tsx")};
-        export { nodeRuntimeDetailsInjectable } from ${source("node-runtime.injectable.ts")};
+        export { nodeRuntimeDetailsInjectable, containerImageSizeInjectable } from ${source("node-runtime.injectable.ts")};
         export { collectContainerImages, groupImages } from ${source("image-model.ts")};
         export { setTestInjections } from "@k8slens/use-inject";
         export { getTestRenderedProps, resetTestRenderedProps } from "react/jsx-runtime";
@@ -595,11 +595,14 @@ test("registry badges keep visibility honest and details available from the keyb
     };
     const copied: string[] = [];
     const copyFeedback = observable.box<{ value: string; status: "copied" | "failed" } | undefined>(undefined, { deep: false });
+    const emptyPodSize = () => computed(() => ({ label: "Unavailable", matchedContainers: 0, totalContainers: 0 }));
     ui.setTestInjections(new Map([
       [ui.openImageLogsInjectable, () => async () => {}],
+      [ui.openImageInExplorerInjectable, () => async () => {}],
+      [ui.containerImageSizeInjectable, emptyPodSize],
       [ui.imagesStateInjectable, compactState(state)],
       [ui.imageActionsInjectable, { feedback: observable.box(""), copyFeedback,
-        copyID: async (value: string) => { copied.push(value); runInAction(() => copyFeedback.set({ value, status: "copied" })); }, openPod: async () => {} }],
+        copyID: async (value: string) => { copied.push(value); runInAction(() => copyFeedback.set({ value, status: "copied" })); }, openPod: async () => {}, openNode: async () => {} }],
       [ui.describePodImagesInjectable, () => (resource: typeof pod) => ui.collectContainerImages([resource], false)],
       [ui.clusterHeadingInjectable, computed(() => "Production")],
       [ui.registryDetailsInjectable, ui.describeRegistry],
@@ -666,6 +669,8 @@ test("registry badges keep visibility honest and details available from the keyb
     };
     ui.setTestInjections(new Map([
       [ui.openImageLogsInjectable, () => async () => {}],
+      [ui.openImageInExplorerInjectable, () => async () => {}],
+      [ui.containerImageSizeInjectable, () => computed(() => ({ label: "Unavailable", matchedContainers: 0, totalContainers: 0 }))],
       [ui.imageActionsInjectable, { feedback: observable.box(""), copyFeedback: observable.box(undefined), copyID: async () => {} }],
       [ui.describePodImagesInjectable, () => (resource: typeof pod) => ui.collectContainerImages([resource], false)],
       [ui.registryDetailsInjectable, ui.describeRegistry],
@@ -714,7 +719,14 @@ test("registry badges keep visibility honest and details available from the keyb
     try {
       await Promise.resolve(); await Promise.resolve();
       await state.refresh();
-      ui.setTestInjections(new Map([[ui.logsStateInjectable, state], [ui.clusterHeadingInjectable, computed(() => "Example cluster")]]));
+      const openedPods: unknown[] = [];
+      const openedImages: unknown[] = [];
+      ui.setTestInjections(new Map([
+        [ui.logsStateInjectable, state],
+        [ui.clusterHeadingInjectable, computed(() => "Example cluster")],
+        [ui.imageActionsInjectable, { openPod: async (target: unknown) => { openedPods.push(target); } }],
+        [ui.openImageInExplorerInjectable, () => async (img: string, ns?: string) => { openedImages.push([img, ns]); }],
+      ]));
       let markup = renderToStaticMarkup(createElement(ui.LogsView, { clusterId: "cluster-a" }));
       assert.match(markup, /Logs Explorer/);
       assert.match(markup, /Search loaded logs/);
@@ -725,10 +737,19 @@ test("registry badges keep visibility honest and details available from the keyb
       assert.match(markup, /&lt;script&gt;literal/);
       assert.match(markup, /Page 1 \/ 2/);
       state.select(state.snapshot.get().entries[0]);
+      ui.resetTestRenderedProps();
       markup = renderToStaticMarkup(createElement(ui.LogsView, { clusterId: "cluster-a" }));
       assert.match(markup, /aria-label="Log entry details"/);
       assert.match(markup, /Copy raw message/);
+      assert.match(markup, /Open Pod details/);
+      assert.match(markup, /View in Image Explorer/);
       assert.match(markup, /Nearby loaded lines/);
+      const openPodBtn = ui.getTestRenderedProps().find(({ type, props }: any) => type === "button" && props.children === "Open Pod details");
+      const openImgBtn = ui.getTestRenderedProps().find(({ type, props }: any) => type === "button" && props.children === "View in Image Explorer");
+      await openPodBtn.props.onClick();
+      await openImgBtn.props.onClick();
+      assert.deepEqual(openedPods, [{ namespace: "demo", podName: "api-0" }]);
+      assert.deepEqual(openedImages, [["example/api:1", "demo"]]);
       state.setFilter("text", "no-such-entry");
       markup = renderToStaticMarkup(createElement(ui.LogsView, { clusterId: "cluster-a" }));
       assert.match(markup, /No matching log entries/);
@@ -761,17 +782,108 @@ test("registry badges keep visibility honest and details available from the keyb
     } finally { release(); }
   });
 
-  await t.test("Image Explorer workload type selector includes DaemonSet and Job", () => {
-    const state = ui.createImagesState(() => ({ isLive: () => false, subscribe: () => ({ value: new Promise(() => {}), claim() {}, dispose() {}, refresh() {} }) }));
+  await t.test("Pod details show pull policy, status detail, size, pull secrets, and cross-navigation actions", async () => {
+    const pod = {
+      metadata: { uid: "pod-pull", name: "api-0", namespace: "staging" },
+      spec: {
+        nodeName: "worker-a",
+        imagePullSecrets: [{ name: "ecr-pull-secret" }],
+        containers: [{ name: "app", image: "example/api:latest", imagePullPolicy: "Always" }],
+      },
+      status: {
+        containerStatuses: [{
+          name: "app", imageID: "sha256:aaa", restartCount: 3,
+          state: { waiting: { reason: "ImagePullBackOff" } },
+          lastState: { terminated: { reason: "OOMKilled" } },
+        }],
+      },
+    };
+    const logCalls: unknown[] = [];
+    const imageCalls: unknown[] = [];
     ui.setTestInjections(new Map([
-      [ui.openImageLogsInjectable, () => async () => {}],
-      [ui.imagesStateInjectable, state],
-      [ui.imageActionsInjectable, { feedback: observable.box(""), copyFeedback: observable.box(undefined), copyID: async () => {}, openPod: async () => {} }],
-      [ui.clusterHeadingInjectable, computed(() => "Example cluster")],
+      [ui.openImageLogsInjectable, () => async (img: string, scope: unknown) => { logCalls.push([img, scope]); }],
+      [ui.openImageInExplorerInjectable, () => async (img: string, ns?: string) => { imageCalls.push([img, ns]); }],
+      [ui.containerImageSizeInjectable, () => computed(() => ({ label: "128 MiB", minBytes: 128 * 1024 * 1024, maxBytes: 128 * 1024 * 1024, matchedContainers: 1, totalContainers: 1 }))],
+      [ui.imageActionsInjectable, { feedback: observable.box(""), copyFeedback: observable.box(undefined), copyID: async () => {} }],
+      [ui.describePodImagesInjectable, () => (resource: typeof pod) => ui.collectContainerImages([resource], false)],
+      [ui.registryDetailsInjectable, ui.describeRegistry],
+      [ui.nodeRuntimeDetailsInjectable, runtimeDetails],
     ]));
+    ui.resetTestRenderedProps();
+    const markup = renderToStaticMarkup(createElement(ui.PodImages, { resource: pod, clusterId: "cluster-a" }));
+    assert.match(markup, /Reported size/);
+    assert.match(markup, /128 MiB/);
+    assert.match(markup, /Pull policy/);
+    assert.match(markup, /Always/);
+    assert.match(markup, /Status detail/);
+    assert.match(markup, /ImagePullBackOff · last: OOMKilled · 3 restarts/);
+    assert.match(markup, /Image pull secrets/);
+    assert.match(markup, /ecr-pull-secret/);
+    assert.match(markup, />Image Explorer<\/button>/);
+    assert.match(markup, />Logs<\/button>/);
+    const imgAction = ui.getTestRenderedProps().find(({ props }: any) => props.children === "Image Explorer" && typeof props.$onClick === "function");
+    const logAction = ui.getTestRenderedProps().find(({ props }: any) => props.children === "Logs" && typeof props.$onClick === "function");
+    await imgAction.props.$onClick();
+    await logAction.props.$onClick();
+    assert.deepEqual(imageCalls, [["example/api:latest", "staging"]]);
+    assert.deepEqual(logCalls, [["example/api:latest", { namespace: "staging", pod: "api-0" }]]);
+  });
+
+  await t.test("Image Explorer renders DaemonSet/Job options, pull errors, multi-arch note, clickable nodes, and scoped Logs link", async (subtest) => {
+    const pods = [
+      {
+        metadata: { uid: "p1", name: "api-amd", namespace: "staging" },
+        spec: { nodeName: "worker-a", containers: [{ name: "app", image: "example/api:latest" }] },
+        status: { containerStatuses: [{ name: "app", imageID: "sha256:aaa", state: { running: {} }, ready: true }] },
+      },
+      {
+        metadata: { uid: "p2", name: "api-arm", namespace: "staging" },
+        spec: { nodeName: "worker-b", containers: [{ name: "app", image: "example/api:latest" }] },
+        status: { containerStatuses: [{ name: "app", imageID: "sha256:bbb", state: { running: {} }, ready: true }] },
+      },
+      {
+        metadata: { uid: "p3", name: "bad-0", namespace: "staging" },
+        spec: { nodeName: "worker-a", containers: [{ name: "app", image: "example/bad:v1" }] },
+        status: { containerStatuses: [{ name: "app", state: { waiting: { reason: "ImagePullBackOff" } }, restartCount: 2 }] },
+      },
+    ];
+    const nodes = [
+      { metadata: { name: "worker-a" }, status: { nodeInfo: { architecture: "amd64" } } },
+      { metadata: { name: "worker-b" }, status: { nodeInfo: { architecture: "arm64" } } },
+    ];
+    const watch = (values: readonly unknown[]) => ({
+      isLive: () => true,
+      subscribe: () => ({ value: Promise.resolve(computed(() => values)), claim() {}, dispose() {}, refresh() {} }),
+    });
+    const state = ui.createImagesState(() => watch(pods), () => watch(nodes));
+    subtest.after(autorun(() => state.view.get()));
+    await Promise.resolve();
+    state.selectNamespace({ currentTarget: { value: "staging" } });
+    await Promise.resolve();
+    state.toggleExpanded("example/api:latest");
+    const logCalls: unknown[] = [];
+    const nodeCalls: string[] = [];
+    ui.setTestInjections(new Map([
+      [ui.openImageLogsInjectable, () => async (img: string, scope: unknown) => { logCalls.push([img, scope]); }],
+      [ui.imagesStateInjectable, state],
+      [ui.imageActionsInjectable, { feedback: observable.box(""), copyFeedback: observable.box(undefined), copyID: async () => {}, openPod: async () => {}, openNode: async (n: string) => { nodeCalls.push(n); } }],
+      [ui.clusterHeadingInjectable, computed(() => "Example cluster")],
+      [ui.registryDetailsInjectable, ui.describeRegistry],
+      [ui.nodeRuntimeDetailsInjectable, runtimeDetails],
+    ]));
+    ui.resetTestRenderedProps();
     const markup = renderToStaticMarkup(createElement(ui.ImagesView, { clusterId: "cluster-a" }));
     assert.match(markup, /<option value="DaemonSet">DaemonSet<\/option>/);
     assert.match(markup, /<option value="Job">Job<\/option>/);
+    assert.match(markup, /with pull errors/);
+    assert.match(markup, /mutable tag/);
+    assert.match(markup, /across amd64, arm64 nodes \(multi-architecture cluster\)/);
+    const logsBtn = ui.getTestRenderedProps().find(({ props }: any) => props["aria-label"] === "Open logs for example/api:latest");
+    await logsBtn.props.onClick();
+    assert.deepEqual(logCalls, [["example/api:latest", { namespace: "staging", workload: "" }]]);
+    const nodeBtn = ui.getTestRenderedProps().find(({ type, props }: any) => type === "button" && props.children === "worker-a");
+    await nodeBtn.props.onClick();
+    assert.deepEqual(nodeCalls, ["worker-a"]);
   });
 
 });

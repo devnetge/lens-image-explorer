@@ -12,10 +12,10 @@ Inspect container images and investigate consolidated pod logs in Lens, with run
 - Image sizes reported by the nodes running those containers.
 - Search by image, tag, hash, namespace, pod, container, or node; narrow by tag or configured digest pin and filter pinned versus unpinned references.
 - Sort by image, tag, size, or container count.
-- Filters for running containers and references with multiple image IDs.
+- Filters for running containers, multiple image IDs, image pull errors, and mutable tags (`:latest` or implicit).
 - Namespace, workload type, and workload dropdowns, including Deployments, StatefulSets, DaemonSets, and Jobs.
 - Visible namespace sharing, expandable namespace names, and a **Multiple namespaces only** filter.
-- A **Container images** section in each Pod's details, including init and ephemeral containers.
+- A **Container images** section in each Pod's details (including init and ephemeral containers) with pull policy, status details, node-reported image size, image pull secret names, and quick links to **Image Explorer** and **Logs**.
 - Compact registry logos, native Lens detail rows, wrapped image references and selectable runtime IDs, with small copy buttons in Pod details.
 
 ## Install
@@ -24,19 +24,19 @@ Inspect container images and investigate consolidated pod logs in Lens, with run
 
 ## Usage
 
-Connect a cluster in Lens, expand **Workloads**, and select **Images**. Expand an image row to inspect its full IDs and the containers using each one. Select a pod name to open its details.
+Connect a cluster in Lens, expand **Workloads**, and select **Images**. Expand an image row to inspect its full IDs and the containers using each one. Select a pod or node name to open its details, or choose **Logs** beside an image to jump to Logs Explorer with the current namespace and workload scope preserved.
 
 Use **Search** for partial image names, tags, hashes, namespaces, Pods, containers, or nodes. Use **Tag / pin** to search only the configured tag or digest pin, for example `v3.5.0` or part of a `sha256:` pin. Searches ignore case and surrounding spaces; both fields apply together. **Pinning** selects all references, **Digest pinned**, or **Not pinned**. A runtime image ID alone does not make the requested reference digest-pinned. **Clear search** resets these search controls while keeping scope and display toggles. Press Escape in Search to clear its text, or `/` while focused elsewhere in the explorer to focus Search.
 
-The compact header summarizes the current scope. Active filters appear beside the result count; use a chip's × button to remove that filter. **Reset all filters** restores the initial running-container view. When no references match, suggested filter removals show how many results they would restore within the data already available.
+The compact header summarizes the current scope, including references with image pull errors when present. Active filters appear beside the result count; use a chip's × button to remove that filter. **Reset all filters** restores the initial running-container view. When no references match, suggested filter removals show how many results they would restore within the data already available.
 
 The view starts with running containers across all namespaces. Open **Scope**, pick a **Namespace**, select **Deployment**, **StatefulSet**, **DaemonSet**, or **Job** under **Workload type**, and optionally choose a specific **Workload**. Image counts, sizes, and pod usage follow those filters. Deployment filtering follows the Pod's ReplicaSet controller, keeping old and new rollout replicas together; DaemonSets and Jobs are discovered directly from observed Pod controllers.
 
-Namespace choices come from the cluster's namespaces and observed Pods. If namespace listing is unavailable, choose **Enter a namespace manually…** in the Namespace menu and select **Apply**. Clear **Running containers** under **Show only** to include waiting, terminated, and unreported container states. Deployment and StatefulSet dropdowns include workloads with no Pods; selecting one shows an empty image list.
+Namespace choices come from the cluster's namespaces and observed Pods. If namespace listing is unavailable, choose **Enter a namespace manually…** in the Namespace menu and select **Apply**. Clear **Running containers** under **Show only** to include waiting, terminated, and unreported container states (enabling **Pull errors** clears **Running containers** automatically). Deployment and StatefulSet dropdowns include workloads with no Pods; selecting one shows an empty image list.
 
 Deployment ownership needs access to ReplicaSets. If some workload resources cannot be read, the view explains the limitation and keeps image browsing available.
 
-**Multiple image IDs** means the same requested image reference has more than one reported ID. Different architectures or runtimes can account for this; inspect the usage before comparing them.
+**Multiple image IDs** means the same requested image reference has more than one reported ID. When Node architecture metadata is readable, expanded details distinguish multi-architecture clusters from multiple IDs on a single architecture.
 
 **Namespaces** shows one or two names directly. When an image reference is used in three or more namespaces, select **+N** to list every namespace within the row; select **fewer** to collapse it. Expanded usages show the individual containers in each namespace. **Multiple namespaces** keeps references used in at least two namespaces in the current scope. Namespace, workload, and running-container filters affect these counts; namespaces outside that scope may also use the image. Different tags or digest pins remain separate rows, and configured digest pins are shortened in **Tag / pin**, with the full reference available in the tooltip and expanded image details.
 
