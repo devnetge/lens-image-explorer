@@ -48,7 +48,7 @@
     "react": "^19.2.0"
   },
   "devDependencies": {
-    "@types/react": "^19.2.0",
+    "@types/react": "^19.3.3",
     "esbuild": "^0.28.2",
     "typescript": "^7.0.2",
     "@k8slens/package-build": "^3.3.0",
